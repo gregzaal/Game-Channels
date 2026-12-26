@@ -297,6 +297,21 @@ describe('ways into a game', () => {
       expect(summary).toMatchObject({ thread: true, channelId: thread().id });
     });
 
+    it('updates the message at the top of a thread once it is open', async () => {
+      await overflow();
+      const said = () => JSON.stringify(thread().messages.map((m) => m.body));
+      thread().archived = true;
+      await world.settings.change(GUILD, { introText: 'New {game}' });
+      world.games.updateIntroductions(GUILD);
+      await world.games.settled();
+      expect(said()).not.toContain('New Rust');
+      expect(thread().archived).toBe(true);
+      thread().archived = false;
+      await world.daily();
+      expect(said()).toContain('New Rust');
+      expect(world.complaints).toEqual([]);
+    });
+
     it('lets people join and leave it, with one line each', async () => {
       const { players } = await overflow();
       const [late] = world.people(1, 30);

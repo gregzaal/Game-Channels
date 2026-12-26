@@ -52,7 +52,7 @@ export interface SetupDeps extends DashboardDeps, AddGameDeps {
   catalogue: Pick<Catalogue, 'common' | 'get'> & AddGameDeps['catalogue'];
   presence: Pick<PresenceReader, 'isSynced'>;
   detector: Pick<Detector, 'playingNow'>;
-  games: Pick<GamesService, 'switchOn' | 'setPaused'> & {
+  games: Pick<GamesService, 'switchOn' | 'setPaused' | 'updateIntroductions'> & {
     /** Does nothing if it isn't off. */
     bringBackDirectory(guildId: string): Promise<void>;
   } & DashboardDeps['games'] &
@@ -147,6 +147,8 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
       const parsed = parse(interaction.fields.fields);
       if (!parsed.ok) throw new UserFacingError(parsed.message);
       await deps.changes.change(guildId, patch(parsed.value));
+      // Its own text, or whether people are added automatically.
+      deps.games.updateIntroductions(guildId);
       await respond.update(await screen(interaction, guildId));
     },
   });

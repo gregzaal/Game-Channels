@@ -44,6 +44,7 @@ import { Placement, ServerUnavailableError } from './placement.js';
 import { Players } from './players.js';
 import { Purge } from './purge.js';
 import { Quiet } from './quiet.js';
+import { Introductions } from './introductions.js';
 import { Reconciler, type ReconcileReason } from './reconciler.js';
 import type {
   AddGameInput,
@@ -196,6 +197,7 @@ export class Games implements GamesService, ManageService {
   private readonly permissions: PermissionCheck;
   private readonly players: Players;
   private readonly reconciler: Reconciler;
+  private readonly introductions: Introductions;
   private readonly budget: RoleBudget;
   private readonly suggestions: Suggestions;
   private readonly quiet: Quiet;
@@ -259,8 +261,10 @@ export class Games implements GamesService, ManageService {
       catalogue,
       refOf,
       checkChannel: (guildId, channelId) => this.checkChannel(guildId, channelId),
+      onRenamed: (guildId) => this.updateIntroductions(guildId),
     });
-    const { quiet, purge, suggestions } = this;
+    this.introductions = new Introductions(ctx);
+    const { quiet, purge, suggestions, introductions } = this;
     const daily = 'daily' as const;
     this.reconciler = new Reconciler({
       ctx,
@@ -283,6 +287,7 @@ export class Games implements GamesService, ManageService {
         { name: 'quiet games', when: daily, run: (id) => quiet.daily(id) },
         { name: 'old archives', when: daily, run: (id) => purge.daily(id) },
         { name: 'threads', when: 'always', run: (id) => threads.consider(id) },
+        { name: 'channel messages', when: 'always', run: (id) => introductions.catchUp(id) },
         { name: 'space', when: daily, run: (id) => purge.suggest(id) },
       ],
     });
@@ -958,6 +963,10 @@ export class Games implements GamesService, ManageService {
     this.ctx.changed(guildId);
     // Finds everyone who played something meanwhile.
     if (!paused) void this.reconcile(guildId, 'resumed');
+  }
+
+  updateIntroductions(guildId: string): void {
+    void this.ctx.track(this.introductions.update(guildId));
   }
 
   async resolveRemoved(input: {

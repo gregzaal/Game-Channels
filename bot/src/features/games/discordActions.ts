@@ -12,6 +12,7 @@ import {
 import {
   ChannelFlags,
   ChannelType,
+  ComponentType,
   DiscordAPIError,
   PermissionsBitField,
   RateLimitError,
@@ -229,6 +230,12 @@ export interface DiscordActions {
     channelId: string,
     mark: string,
   ): Promise<Result<{ messageId: string } | null>>;
+  /** Finds the message at the top of a game's channel, among its first and its newest messages. */
+  findIntroduction(
+    guildId: string,
+    channelId: string,
+    gameId: number,
+  ): Promise<Result<{ messageId: string } | null>>;
   sendMessage(
     guildId: string,
     channelId: string,
@@ -251,6 +258,20 @@ export interface DiscordActions {
 /** Recognises a message by one of its buttons. Quoted, so that `…:1` isn't found in `…:12`. */
 export function markOf(customId: string): string {
   return JSON.stringify(customId);
+}
+
+/**
+ * Whether a message is the one at the top of a game's channel. A welcome message has the same
+ * button to leave, but not in a box.
+ */
+export function isIntroduction(
+  components: readonly { type: number }[] | undefined,
+  gameId: number,
+): boolean {
+  const mark = markOf(ids.leave.ask(gameId));
+  return (components ?? []).some(
+    (c) => c.type === ComponentType.Container && JSON.stringify(c).includes(mark),
+  );
 }
 
 /** Without one of these nothing here works. The invite asks for more, for threads and archives. */
@@ -417,6 +438,8 @@ const REQUEST_MS = 8_000;
 
 const DIRECTORY_NAME = 'pick-your-games';
 const DIRECTORY_MARK = markOf(ids.dir.choose());
+/** How many messages are looked through for one of the bot's own. */
+const SEARCHED = 50;
 
 /** The real thing, over the client's REST connection and cache. */
 export class RestDiscordActions implements DiscordActions {
@@ -848,6 +871,23 @@ export class RestDiscordActions implements DiscordActions {
     return attempt(() => this.ownMessageWith(channelId, mark));
   }
 
+  findIntroduction(
+    _guildId: string,
+    channelId: string,
+    gameId: number,
+  ): Promise<Result<{ messageId: string } | null>> {
+    return attempt(async () => {
+      const newest = await this.messages(channelId, SEARCHED);
+      // Discord answers this with the oldest ones.
+      const oldest =
+        newest.length < SEARCHED ? [] : await this.messages(channelId, SEARCHED, { after: '0' });
+      const own = [...oldest, ...newest].find(
+        (m) => m.author.id === this.botId && isIntroduction(m.components, gameId),
+      );
+      return own ? { messageId: own.id } : null;
+    });
+  }
+
   sendMessage(
     _guildId: string,
     channelId: string,
@@ -884,9 +924,13 @@ export class RestDiscordActions implements DiscordActions {
     );
   }
 
-  private async messages(channelId: string, limit: number): Promise<APIMessage[]> {
+  private async messages(
+    channelId: string,
+    limit: number,
+    where: { after?: string } = {},
+  ): Promise<APIMessage[]> {
     return (await this.rest.get(Routes.channelMessages(channelId), {
-      query: new URLSearchParams({ limit: String(limit) }),
+      query: new URLSearchParams({ limit: String(limit), ...where }),
     })) as APIMessage[];
   }
 
@@ -927,7 +971,7 @@ export class RestDiscordActions implements DiscordActions {
     channelId: string,
     mark: string,
   ): Promise<{ messageId: string } | null> {
-    const messages = await this.messages(channelId, 50);
+    const messages = await this.messages(channelId, SEARCHED);
     const own = messages.find(
       (m) => m.author.id === this.botId && JSON.stringify(m.components ?? []).includes(mark),
     );

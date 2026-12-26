@@ -23,7 +23,7 @@ It only sees games that Discord shows as someone's activity. Members who hide th
 | `/join` | Join a game's channel | Everyone |
 | `/leave` | Leave a game's channel | Everyone |
 | `/dont-track-me` | Stop the bot from recording what you play and adding you to channels, and delete what it recorded. You can undo it in `/games`. | Everyone |
-| `/setup` | Set up Game Channels, or change how it works, including the message at the top of new channels | Manage Server |
+| `/setup` | Set up Game Channels, or change how it works, including the message at the top of each channel | Manage Server |
 | `/welcome-message` | Turn the welcome message on or off, or change it. It is posted in the game's channel and is off by default. | Manage Server |
 | `/managegame` | Edit, merge, archive or delete a game. | Manage Channels |
 | `/addgame` | Ask the admins for a channel for a game, up to 3 times a day. Admins get the channel at once, however few people play it, and can use an existing one. It asks before it does that, because only the game's players will see it afterwards. | Everyone |

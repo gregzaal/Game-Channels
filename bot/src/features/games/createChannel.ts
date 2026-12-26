@@ -1,7 +1,6 @@
 import {
   channelSlug,
   decideHome,
-  defaultIntroText,
   DISCORD_LIMITS,
   nextMisplaced,
   OVERWRITE_MEMBER,
@@ -14,15 +13,14 @@ import {
   type Overwrite,
 } from '@game-channels/core';
 import { z } from 'zod';
-import { ids } from '../../ui/ids.js';
 import { mdName } from '../../ui/text.js';
-import { introView } from '../../ui/views/members.js';
 import { noteCopy, noteView } from '../../ui/views/updates.js';
 import { placeOf, type AccessWriter } from './access.js';
 import { subjects, type Cards } from './cards.js';
 import type { GamesContext } from './context.js';
-import { DiscordRefusedError, findLost, markOf, type Failure } from './discordActions.js';
+import { DiscordRefusedError, findLost, type Failure } from './discordActions.js';
 import type { OperationRunner, StepResult } from './engine.js';
+import { introductionOf } from './introductions.js';
 import type { PermissionCheck } from './permissions.js';
 import type { PlacedPlan, Placement } from './placement.js';
 import type { Players } from './players.js';
@@ -588,25 +586,27 @@ export class CreateChannel implements OperationRunner {
   }
 
   private async intro(op: OperationRow, game: GuildGameRow, payload: Payload): Promise<StepResult> {
-    const { discord, operations, logger } = this.d.ctx.deps;
+    const { discord, games, operations, logger } = this.d.ctx.deps;
     const { guildId } = game;
     const place = placeOf(game);
     if (!place) return { kind: 'done' };
     const after = op.kind === 'create' ? 'ready' : 'sort';
     if (payload.tried) {
-      const found = await discord.findMessage(guildId, place, markOf(ids.leave.ask(game.id)));
+      const found = await discord.findIntroduction(guildId, place, game.id);
+      if (found.ok && found.value) {
+        // The settings may have changed since, so the next pass compares it.
+        const introMessageId = found.value.messageId;
+        await games.update(game.id, { introMessageId, introHash: null });
+      }
       if (!found.ok || found.value) return next(after, payload);
     } else {
       await operations.savePayload(op.id, { ...payload, tried: true });
     }
-    const thread = game.accessMode === 'thread';
-    const settings = await this.d.ctx.settings(guildId);
-    const view = introView({
-      game: { id: game.id, name: game.name, thread },
-      text: settings.introText ?? defaultIntroText(settings),
-    });
+    const { view, hash } = introductionOf(game, await this.d.ctx.settings(guildId));
     const sent = await discord.sendMessage(guildId, place, view);
-    if (!sent.ok) {
+    if (sent.ok) {
+      await games.update(game.id, { introMessageId: sent.value.messageId, introHash: hash });
+    } else {
       logger.warn({ guildId, gameId: game.id, failure: sent.failure }, 'no introduction posted');
     }
     return next(after, payload);

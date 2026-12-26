@@ -290,6 +290,10 @@ export const guildGames = pgTable(
      * private, so that an admin can be told, or it can be undone.
      */
     hiddenFrom: jsonb('hidden_from').$type<{ roles: string[]; bots: string[] }>(),
+    /** The message at the top of its channel or thread. Null when it isn't known or was deleted. */
+    introMessageId: text('intro_message_id'),
+    /** A hash of what that message was last made to say. Another one means it is out of date. */
+    introHash: text('intro_hash'),
   },
   (t) => [
     index('guild_games_guild_state_idx').on(t.guildId, t.state),

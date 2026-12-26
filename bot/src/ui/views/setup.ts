@@ -76,7 +76,7 @@ function settingsLines(s: SetupSettings): InContainer[] {
     section(`**Members**\n${members}`, button(ids.setup.members(), 'Change')),
     text(`**Quiet channels**\n${quiet}`),
     section(
-      `**Channel message**\nPosted at the top of each new channel. ${s.introText === null ? 'The standard text.' : 'Your own text.'}`,
+      `**Channel message**\nPosted at the top of each channel. ${s.introText === null ? 'The standard text.' : 'Your own text.'}`,
       button(ids.setup.intro(), 'Change'),
     ),
     section(

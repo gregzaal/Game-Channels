@@ -865,7 +865,8 @@ export class WiredApp {
             author: user(m.authorId),
           }),
         );
-        if (!sub) return list.slice(0, Number(query.get('limit') ?? 50));
+        const limit = Number(query.get('limit') ?? 50);
+        if (!sub) return query.has('after') ? list.slice(-limit) : list.slice(0, limit);
         const found = list.find((m) => m.id === sub);
         if (!found) throw new DiscordRefusal(10008, 'unknown message');
         return found;

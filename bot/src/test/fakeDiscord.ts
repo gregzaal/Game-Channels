@@ -8,6 +8,7 @@ import {
 } from '../../../core/src/test/fakeGuild.js';
 import {
   failureOf,
+  isIntroduction,
   type ChannelInfo,
   type DiscordActions,
   type MemberRoles,
@@ -333,6 +334,22 @@ export class FakeDiscord implements DiscordActions {
     });
   }
 
+  findIntroduction(
+    guildId: string,
+    id: string,
+    gameId: number,
+  ): Promise<Result<{ messageId: string } | null>> {
+    return this.call('findIntroduction', [guildId, id, gameId], () => {
+      const place = this.guild.threads.get(id) ?? this.guild.channel(id);
+      const shown = (body: unknown): { type: number }[] | undefined =>
+        (JSON.parse(JSON.stringify(body)) as { components?: { type: number }[] }).components;
+      const found = place.messages.find(
+        (m) => m.authorId === this.botId && isIntroduction(shown(m.body), gameId),
+      );
+      return found ? { messageId: found.id } : null;
+    });
+  }
+
   sendMessage(
     guildId: string,
     id: string,
@@ -350,7 +367,8 @@ export class FakeDiscord implements DiscordActions {
     view: Parameters<DiscordActions['editMessage']>[3],
   ): Promise<Result> {
     return this.call('editMessage', [guildId, channelId, messageId, view], () => {
-      const message = this.guild.channel(channelId).messages.find((m) => m.id === messageId);
+      const place = this.guild.threads.get(channelId) ?? this.guild.channel(channelId);
+      const message = place.messages.find((m) => m.id === messageId);
       if (!message) throw new DiscordRefusal(10008, 'Unknown Message');
       message.body = view;
     });

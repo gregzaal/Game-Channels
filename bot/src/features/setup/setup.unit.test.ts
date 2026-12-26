@@ -85,6 +85,7 @@ function setup(overrides: Partial<SetupDeps> = {}) {
       switchOn: async () => ({ done: 0, total: 0, failed: 0 }),
       isDirectoryOff: async () => false,
       bringBackDirectory: async () => undefined,
+      updateIntroductions: () => undefined,
       setPaused: async (_id, paused) => void (state = paused ? 'paused' : 'on'),
       addGame: async () => ({ result: 'started', gameId: 1, restoring: false }),
       ask: async () => ({ result: 'joined' }),
@@ -199,6 +200,17 @@ describe('/setup', () => {
       expect((await save(standard)).said()).toContain('The standard text');
       expect(t.stored().introText).toBeNull();
     }
+  });
+
+  it('has the messages in existing channels updated after a change', async () => {
+    const updateIntroductions = vi.fn();
+    const base = setup();
+    const t = setup({ games: { ...base.deps.games, updateIntroductions } });
+    await t.run('command', 'setup');
+    const fields = { msg: { value: 'Play {game}' } };
+    updateIntroductions.mockImplementation(() => expect(t.stored().introText).toBe('Play {game}'));
+    await t.run('modal', ids.setup.saveIntro(), { fields });
+    expect(updateIntroductions.mock.calls).toEqual([[GUILD]]);
   });
 
   it('opens each form with what is saved', async () => {

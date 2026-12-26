@@ -44,6 +44,8 @@ export const WITHOUT_CHANNEL = {
   archivedAt: null,
   keepArchive: false,
   placedBy: 'bot',
+  introMessageId: null,
+  introHash: null,
 } satisfies GuildGameChange;
 
 export function preArchiveOf(game: Pick<GuildGameRow, 'preArchive'>): PreArchive | null {

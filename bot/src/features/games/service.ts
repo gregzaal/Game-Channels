@@ -58,6 +58,12 @@ export interface GamesService {
   /** Paused: nobody is added and nothing is created by itself. People can still join and leave. */
   setPaused(guildId: string, paused: boolean): Promise<void>;
 
+  /**
+   * Makes the message at the top of every channel say what the settings say now. Call it
+   * after changing them. Returns at once, and does nothing if they are up to date.
+   */
+  updateIntroductions(guildId: string): void;
+
   /** The two buttons on the card about a game's channel, or the directory, that a person deleted. */
   resolveRemoved(input: {
     guildId: string;

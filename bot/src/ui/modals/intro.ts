@@ -17,14 +17,14 @@ type Input = Pick<GuildSettings, 'introText' | 'autoJoin' | 'trackRoleIds'>;
 export function introModal(settings: Input): ModalBuilder {
   return modal(ids.setup.saveIntro(), 'Channel message', [
     label(
-      'Message at the top of new channels',
+      'Message at the top of each channel',
       textInput('msg', {
         paragraph: true,
         value: settings.introText ?? defaultIntroText(settings),
         max: MAX_INTRO_TEXT,
         required: false,
       }),
-      '{game} is filled in for you. Leave empty for the standard text.',
+      '{game} is filled in for you. Existing messages change too. Leave empty for the standard text.',
     ),
   ]);
 }

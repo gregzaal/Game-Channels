@@ -43,6 +43,13 @@
       "when": 1798300156933,
       "tag": "0005_game_requests",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798310678098,
+      "tag": "0006_channel_message",
+      "breakpoints": true
     }
   ]
 }

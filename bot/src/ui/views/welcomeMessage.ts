@@ -19,7 +19,7 @@ export interface WelcomeState {
   roleIds: string[];
 }
 
-const OFF = 'Off. People are added without a message.';
+const OFF = 'Off. People are added silently.';
 const only = (roleIds: string[]): string =>
   roleIds.length ? ` Only for people with ${roleList(roleIds)}.` : '';
 

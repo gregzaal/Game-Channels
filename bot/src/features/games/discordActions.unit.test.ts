@@ -7,6 +7,8 @@ import {
   RESTEvents,
 } from 'discord.js';
 import { describe, expect, it } from 'vitest';
+import type { MessageView } from '../../ui/components.js';
+import { introView, welcomeView } from '../../ui/views/members.js';
 import { INVITE_PERMISSIONS } from '../../discord/permissions.js';
 import {
   failureOf,
@@ -122,6 +124,39 @@ describe('RestDiscordActions', () => {
     expect(requests).toBe(3);
     expect(heard.filter((x) => x === 'refused')).toHaveLength(3);
     expect(heard.filter((x) => x === 'answered')).toHaveLength(3);
+  });
+
+  it('finds the message at the top of a busy channel, and never takes a welcome for it', async () => {
+    const asked: (string | null)[] = [];
+    let first: unknown[] = [];
+    const says = (id: string, view: MessageView, author = '7') => ({
+      id,
+      author: { id: author },
+      components: view.components.map((c) => c.toJSON()),
+    });
+    const game = { id: 5, name: 'Rust' };
+    const welcome = welcomeView({ game, userIds: ['1'], text: 'Hey {user}', ping: false });
+    const newest = Array.from({ length: 50 }, (_, i) => says(String(900 - i), welcome));
+    const rest = new REST({
+      makeRequest: (url) => {
+        const after = new URL(url).searchParams.get('after');
+        asked.push(after);
+        const body = JSON.stringify(after === null ? newest : first);
+        const headers = { 'content-type': 'application/json' };
+        return Promise.resolve(new Response(body, { status: 200, headers }) as never);
+      },
+    });
+    const client = { rest, token: 'x', user: { id: '7' } } as unknown as Client;
+    const discord = new RestDiscordActions(client);
+    const intro = introView({ game, text: '{game}' });
+    first = [says('12', welcome), says('11', intro, '8'), says('10', intro)];
+    expect(await discord.findIntroduction('1', '2', 5)).toEqual({
+      ok: true,
+      value: { messageId: '10' },
+    });
+    expect(asked).toEqual([null, '0']);
+    first = [says('12', welcome)];
+    expect(await discord.findIntroduction('1', '2', 5)).toEqual({ ok: true, value: null });
   });
 
   it('knows how long a used up limit lasts, for the server it belongs to', async () => {

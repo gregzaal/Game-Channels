@@ -60,6 +60,8 @@ export class Manager implements Pick<
       catalogue: Catalogue;
       refOf: (game: GuildGameRow) => GameRef;
       checkChannel: (guildId: string, channelId: string) => Promise<ChannelCheck>;
+      /** A game's name is in the message at the top of its channel. */
+      onRenamed: (guildId: string) => void;
     },
   ) {}
 
@@ -161,6 +163,7 @@ export class Manager implements Pick<
       return 'ok';
     }
     if (name === game.name) return 'ok';
+    this.d.onRenamed(guildId);
     // Discord allows two renames in ten minutes. The name here counts, so a refusal is fine.
     const quietly = async (
       rename: () => Promise<{ ok: boolean }>,
