@@ -13,9 +13,9 @@ const CHOICES = [
 
 export function quietModal(input: { quietDays: number | null }): ModalBuilder {
   const current = String(input.quietDays ?? 'never');
-  return modal(ids.setup.saveQuiet(), 'Quiet channels', [
+  return modal(ids.setup.saveQuiet(), 'Archive quiet channels', [
     label(
-      'Archive quiet channels',
+      'When to archive them',
       stringSelect(
         'quiet',
         CHOICES.map(([value, name]) => ({ value, label: name, default: value === current })),

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { defaultIntroText, type GuildGameRow, type GuildSettings } from '@game-channels/core';
-import type { MessageView } from '../../ui/components.js';
+import type { MessageView, RenderOptions } from '../../ui/components.js';
 import { introView } from '../../ui/views/members.js';
 import { placeOf } from './access.js';
 import type { GamesContext } from './context.js';
@@ -18,11 +18,15 @@ export interface Introduction {
 export function introductionOf(
   game: Pick<GuildGameRow, 'id' | 'name' | 'accessMode'>,
   settings: Pick<GuildSettings, 'introText' | 'autoJoin' | 'trackRoleIds'>,
+  options: RenderOptions,
 ): Introduction {
-  const view = introView({
-    game: { id: game.id, name: game.name, thread: game.accessMode === 'thread' },
-    text: settings.introText ?? defaultIntroText(settings),
-  });
+  const view = introView(
+    {
+      game: { id: game.id, name: game.name, thread: game.accessMode === 'thread' },
+      text: settings.introText ?? defaultIntroText(settings),
+    },
+    options,
+  );
   const shown = JSON.stringify(view.components.map((c) => c.toJSON()));
   return { view, hash: createHash('sha256').update(shown).digest('hex').slice(0, 16) };
 }
@@ -87,17 +91,19 @@ export class Introductions {
   }
 
   private async outdated(guildId: string): Promise<number[]> {
-    const { paused, hold } = await this.ctx.policy();
-    if (paused || hold) return [];
+    const policy = await this.ctx.policy();
+    if (policy.paused || policy.hold) return [];
     const settings = await this.ctx.settings(guildId);
     const games = await this.ctx.deps.games.list(guildId, ['active', 'archived']);
-    return games.filter((g) => this.isOutdated(g, settings)).map((g) => g.id);
+    return games.filter((g) => this.isOutdated(g, settings, policy)).map((g) => g.id);
   }
 
-  private isOutdated(game: GuildGameRow, settings: GuildSettings): boolean {
+  private isOutdated(game: GuildGameRow, settings: GuildSettings, options: RenderOptions): boolean {
     // Nothing in a closed thread can be edited. It is looked at again once it is open.
     if (game.accessMode === 'thread' && game.state === 'archived') return false;
-    return placeOf(game) !== null && game.introHash !== introductionOf(game, settings).hash;
+    return (
+      placeOf(game) !== null && game.introHash !== introductionOf(game, settings, options).hash
+    );
   }
 
   private async updateOne(guildId: string, gameId: number): Promise<void> {
@@ -105,14 +111,15 @@ export class Introductions {
     const game = await games.get(guildId, gameId);
     const settings = await this.ctx.settings(guildId);
     if (!game || (game.state !== 'active' && game.state !== 'archived')) return;
-    if (!this.isOutdated(game, settings)) return;
+    const policy = await this.ctx.policy();
+    if (!this.isOutdated(game, settings, policy)) return;
     const place = placeOf(game)!;
     if (game.accessMode === 'thread') {
       // Discord closes a thread that nobody writes in. Opening it would show it to everyone.
       const thread = await discord.getThread(guildId, place);
       if (!thread.ok || thread.value.archived) return;
     }
-    const { view, hash } = introductionOf(game, settings);
+    const { view, hash } = introductionOf(game, settings, policy);
     let messageId = game.introMessageId;
     if (!messageId) {
       const found = await discord.findIntroduction(guildId, place, gameId);

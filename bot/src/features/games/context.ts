@@ -70,6 +70,8 @@ export interface Policy {
   keepUnused: boolean;
   /** No archive is deleted for its age, whatever a server chose. */
   keepArchives: boolean;
+  /** Messages are made without menus, for apps that show them badly. */
+  plain: boolean;
   limits: Limits;
 }
 
@@ -100,6 +102,7 @@ export function readPolicy(flags: Record<string, unknown>, logger: Logger): Poli
     noDailyPass: flags[RUNTIME_FLAGS.SWEEP_DISABLED] === true,
     keepUnused: flags[RUNTIME_FLAGS.REMOVE_UNUSED_DISABLED] === true,
     keepArchives: flags[RUNTIME_FLAGS.DELETE_ARCHIVED_DISABLED] === true,
+    plain: flags[RUNTIME_FLAGS.BASIC_COMPONENTS] === true,
     limits: problem ? { ...LIMIT_FLAG_DEFAULTS } : limits,
   };
 }

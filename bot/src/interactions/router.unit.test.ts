@@ -27,6 +27,7 @@ function fakeInteraction(kind: Kind, id: string, overrides: Record<string, unkno
     isMessageComponent: () => kind === 'button' || kind === 'select',
     isModalSubmit: () => kind === 'modal',
     isButton: () => kind === 'button',
+    isMenuActionItem: () => false,
     isAnySelectMenu: () => kind === 'select',
     isFromMessage: () => true,
     ...overrides,

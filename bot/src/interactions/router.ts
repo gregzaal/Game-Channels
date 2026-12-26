@@ -132,7 +132,10 @@ export class InteractionRouter {
     const args = id?.args ?? [];
     const find = <T>(map: Record<string, T> | undefined): T | undefined =>
       id && map && Object.hasOwn(map, id.action) ? map[id.action] : undefined;
-    if (interaction.isButton()) return this.run(interaction, find(feature?.buttons), name, args);
+    // An item of an overflow menu has a type of its own, and all that a handler needs of a button.
+    if (interaction.isButton() || interaction.isMenuActionItem()) {
+      return this.run(interaction as ButtonInteraction, find(feature?.buttons), name, args);
+    }
     if (interaction.isModalSubmit()) {
       return this.run(interaction, find(feature?.modals), name, args);
     }

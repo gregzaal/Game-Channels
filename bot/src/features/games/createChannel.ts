@@ -602,7 +602,11 @@ export class CreateChannel implements OperationRunner {
     } else {
       await operations.savePayload(op.id, { ...payload, tried: true });
     }
-    const { view, hash } = introductionOf(game, await this.d.ctx.settings(guildId));
+    const { view, hash } = introductionOf(
+      game,
+      await this.d.ctx.settings(guildId),
+      await this.d.ctx.policy(),
+    );
     const sent = await discord.sendMessage(guildId, place, view);
     if (sent.ok) {
       await games.update(game.id, { introMessageId: sent.value.messageId, introHash: hash });

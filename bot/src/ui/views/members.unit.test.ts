@@ -34,11 +34,17 @@ describe('member views', () => {
     }
   });
 
-  it('offers leaving, other games and no tracking under the introduction', () => {
-    const view = introView({ game: { id: 1, name: 'Factorio' }, text: '# {game}\n**{game}** {x}' });
-    const json = JSON.stringify(checkMessage(view));
+  it('offers other games, leaving and no tracking under the introduction', () => {
+    const input = { game: { id: 1, name: 'Factorio' }, text: '# {game}\n**{game}** {x}' };
+    const json = JSON.stringify(checkMessage(introView(input)));
+    const plain = JSON.stringify(checkMessage(introView(input, { plain: true })));
+    const order = /"Other games".*"Leave channel".*"Don't track me"/;
+    expect(plain).toMatch(order);
+    // Only the first is a button of its own.
+    expect(json.match(/"type":2,/g)).toHaveLength(1);
+    expect(plain.match(/"type":2,/g)).toHaveLength(3);
     expect(json).toContain('# Factorio\\n**Factorio** {x}');
-    expect(json).toMatch(/"Leave channel".*"Other games".*"Don't track me"/);
+    expect(json).toMatch(order);
     checkMessage(notTrackedView());
   });
 

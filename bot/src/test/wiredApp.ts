@@ -87,6 +87,15 @@ const SEED: CatalogueSeed = {
 /** The bot's commands, which all of its processes share. */
 let registered: Json[] = [];
 
+/** Discord reports a press on an item of an overflow menu as a type of its own. */
+function pressable(on: Json, customId: string): ComponentType {
+  const item = `"type":${ComponentType.MenuActionItem}`;
+  const parts = JSON.stringify(on).match(/\{[^{}]*\}/g) ?? [];
+  return parts.some((p) => p.includes(item) && p.includes(JSON.stringify(customId)))
+    ? ComponentType.MenuActionItem
+    : ComponentType.Button;
+}
+
 export class WiredApp {
   readonly guildId: string;
   readonly guild: FakeGuild;
@@ -503,7 +512,7 @@ export class WiredApp {
       message: on,
       data: {
         custom_id: customId,
-        component_type: values ? ComponentType.StringSelect : ComponentType.Button,
+        component_type: values ? ComponentType.StringSelect : pressable(on, customId),
         ...(values ? { values } : {}),
       },
     });

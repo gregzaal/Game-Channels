@@ -106,6 +106,18 @@ describe('the wired app', () => {
     expect(t.viewers('factorio')).toContain(first);
   });
 
+  it('lets someone leave, or stop being tracked, from the menu at the top of a channel', async () => {
+    const [first, second, ...others] = await switchOn();
+    const top = () => t.messages('factorio')[0]!;
+    const channelId = t.channel('factorio').id;
+    const leave = ids.leave.ask(await gameId('Factorio'));
+    const asked = await t.press(leave, top(), { userId: first!, channelId });
+    expect(asked.text()).toContain('Leave **Factorio**?');
+    const stopped = await t.press(ids.my.stop(), top(), { userId: second!, channelId });
+    expect(stopped.text()).toContain('is not tracked any more');
+    expect(t.viewers('factorio')).toEqual([first, second, ...others]);
+  });
+
   it('adds only people with the tracked role, also when they get it later', async () => {
     const role = t.guild.createRole();
     await t.restart();

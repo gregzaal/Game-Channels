@@ -133,7 +133,7 @@ export class Suggestions {
   /** Posts a card, or brings its message up to date. */
   private async show(card: UpdateRow): Promise<boolean> {
     if (!card.messageId) return this.post(card);
-    await this.cards.redraw(card, requestView(await this.input(card)));
+    await this.cards.redraw(card, requestView(await this.input(card), await this.ctx.policy()));
     return true;
   }
 
@@ -246,7 +246,7 @@ export class Suggestions {
   }
 
   private async post(card: UpdateRow): Promise<boolean> {
-    const view = requestView(await this.input(card));
+    const view = requestView(await this.input(card), await this.ctx.policy());
     return this.cards.postOnce(card, view, markOf(ids.sug.create(card.id)));
   }
 

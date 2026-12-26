@@ -145,6 +145,7 @@ function press(userId: string, customId: string) {
     isMessageComponent: () => true,
     isModalSubmit: () => false,
     isButton: () => true,
+    isMenuActionItem: () => false,
     isAnySelectMenu: () => false,
     reply: answer,
     update: answer,

@@ -3,6 +3,7 @@ import {
   button,
   container,
   linkButton,
+  menu,
   message,
   row,
   section,
@@ -10,6 +11,7 @@ import {
   text,
   type InContainer,
   type MessageView,
+  type RenderOptions,
 } from '../components.js';
 import type { JoinResult, LeaveResult } from '../../features/games/service.js';
 import { ids } from '../ids.js';
@@ -184,15 +186,23 @@ export interface IntroInput {
 }
 
 /** Posted once, when a game's channel or thread is created. */
-export function introView({ game, text: template }: IntroInput): MessageView {
+export function introView(
+  { game, text: template }: IntroInput,
+  options: RenderOptions = {},
+): MessageView {
   return message([
     container(
       ACCENT,
       text(fill(template, { game: mdName(game.name) })),
       row(
-        button(ids.leave.ask(game.id), game.thread ? 'Leave thread' : 'Leave channel'),
         button(ids.dir.mine(), 'Other games'),
-        button(ids.my.stop(), "Don't track me"),
+        ...menu(
+          [
+            { id: ids.leave.ask(game.id), label: game.thread ? 'Leave thread' : 'Leave channel' },
+            { id: ids.my.stop(), label: "Don't track me" },
+          ],
+          options,
+        ),
       ),
     ),
   ]);

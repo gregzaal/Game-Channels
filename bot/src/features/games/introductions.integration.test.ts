@@ -90,6 +90,16 @@ describe('the message at the top of every channel', () => {
     expect(world.complaints).toEqual([]);
   });
 
+  it('has plain buttons while menus are switched off', async () => {
+    world = await withPlayers([4]);
+    const menus = () => bodies(world, 'factorio')[0]!.includes('"type":25');
+    expect(menus()).toBe(true);
+    world.flags = { [RUNTIME_FLAGS.BASIC_COMPONENTS]: true };
+    await world.advance(MINUTE);
+    await world.daily();
+    expect(menus()).toBe(false);
+  });
+
   it('ends with the last text when it changes again at once', async () => {
     world = await withPlayers([4, 4, 4]);
     await world.settings.change(GUILD, { introText: 'First' });

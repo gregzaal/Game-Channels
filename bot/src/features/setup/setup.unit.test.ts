@@ -174,7 +174,7 @@ describe('/setup', () => {
     await t.run('command', 'setup');
     const fields = { quiet: { values: ['30'] } };
     const saved = await t.run('modal', ids.setup.saveQuiet(), { fields });
-    expect(saved.said()).toContain('after 30 quiet days');
+    expect(saved.said()).toContain('After 30 days');
     await t.run('modal', ids.setup.saveRules(), {
       fields: {
         mode: { value: 'ask' },

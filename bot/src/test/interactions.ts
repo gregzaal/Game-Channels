@@ -47,6 +47,7 @@ export function fakeInteraction(kind: Kind, id: string, options: FakeOptions = {
     isMessageComponent: () => kind === 'button' || kind === 'select',
     isModalSubmit: () => kind === 'modal',
     isButton: () => kind === 'button',
+    isMenuActionItem: () => false,
     isAnySelectMenu: () => kind === 'select',
     isStringSelectMenu: () => kind === 'select',
     isFromMessage: () => true,
