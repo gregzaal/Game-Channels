@@ -65,12 +65,24 @@ export function cleanGameName(raw: string): string | null {
 
 /**
  * The form names are compared in. Two names that differ only by case, spacing,
- * trademark signs, or the style of quotes and dashes give the same result.
+ * trademark signs, the style of quotes, or a colon or dash give the same result:
+ * "Counter-Strike: Global Offensive" is also written "Counter Strike Global Offensive".
  *
  * Other punctuation is kept, and so are numbers: "Overwatch" and "Overwatch 2" are
  * different games. Returns an empty string when there is nothing to compare.
  */
 export function normaliseGameName(raw: string): string {
+  const name = foldGameName(raw);
+  const joined = name
+    .replace(/[:-]/g, ' ')
+    .replace(/ +/g, ' ')
+    .replace(/ +(?=,)/g, '')
+    .trim();
+  // A name of nothing but dashes still has to be told apart from no name.
+  return joined || name;
+}
+
+function foldGameName(raw: string): string {
   return (
     raw
       // Before NFKC, which would turn ™ into the letters "TM".
@@ -110,7 +122,7 @@ const LATIN_FOLDS: Record<string, string> = {
  * scripts in Unicode order. Punctuation inside a name counts as a space.
  */
 export function gameSortKey(name: string): string {
-  const base = normaliseGameName(name)
+  const base = foldGameName(name)
     .normalize('NFD')
     .replace(COMBINING_LATIN, '')
     .normalize('NFC')

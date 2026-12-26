@@ -8,6 +8,27 @@
       "when": 1798287131976,
       "tag": "0000_init",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798288844648,
+      "tag": "0001_channel_name",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798289309839,
+      "tag": "0002_placement",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798291392022,
+      "tag": "0003_lifecycle",
+      "breakpoints": true
     }
   ]
 }

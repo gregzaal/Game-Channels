@@ -40,6 +40,7 @@ const DERIVED_METRICS: MetricName[] = [
   METRICS.GUILDS_MEMBER_REACH,
   METRICS.MEMBERSHIPS_JOINED,
   METRICS.CHANNELS_TRACKED,
+  METRICS.CATALOGUE_SIZE,
   METRICS.GUILDS_PRESENT,
 ];
 
@@ -307,6 +308,11 @@ export class MetricsRepository {
         METRICS.CHANNELS_TRACKED,
         sql`SELECT ${bucket}, ${METRICS.CHANNELS_TRACKED}, ${shared}, '', '', count(*)
               FROM guild_games WHERE state = 'active'`,
+      );
+
+      await run(
+        METRICS.CATALOGUE_SIZE,
+        sql`SELECT ${bucket}, ${METRICS.CATALOGUE_SIZE}, ${shared}, '', '', count(*) FROM games`,
       );
 
       // -- Per fleet: each bot's own operation --------------------------------

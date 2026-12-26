@@ -23,6 +23,8 @@ describe('normaliseGameName', () => {
     ['Warhammer 40,000: Darktide', 'Warhammer 40,000 : Darktide'],
     ['Half‑Life 2', 'Half-Life 2'],
     ['NieR – Automata', 'NieR - Automata'],
+    ['Counter-Strike: Global Offensive', 'Counter Strike Global Offensive'],
+    ['Elite: Dangerous', 'Elite Dangerous'],
     ['Pokémon', 'Poke\u0301mon'],
     ['ＦＩＮＡＬ ＦＡＮＴＡＳＹ', 'Final Fantasy'],
     ['Rust\u200b', 'rust'],

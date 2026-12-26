@@ -38,6 +38,8 @@ export interface Limits {
   channelsBelow: number;
   /** Automatic creations per server per day. */
   autoCreatesPerDay: number;
+  /** Channels in one of the bot's categories, at most, before it splits. */
+  categorySize: number;
 }
 
 /**
@@ -68,6 +70,9 @@ export function limitsProblem(limits: Limits): string | null {
   }
   if (limits.threadsFrom > DISCORD_LIMITS.channels) {
     return `threadsFrom must not be above ${DISCORD_LIMITS.channels}`;
+  }
+  if (limits.categorySize < 2 || limits.categorySize > DISCORD_LIMITS.channelsPerCategory) {
+    return `categorySize must be from 2 to ${DISCORD_LIMITS.channelsPerCategory}`;
   }
   return null;
 }

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   categoryName,
-  insertionIndex,
   nextMisplaced,
   orderCategories,
   planEmptyCategories,
   planPlacement,
+  planPositions,
   type CategoryState,
   type CategoryStep,
   type PlacedGame,
@@ -373,11 +373,53 @@ describe('categoryName', () => {
   });
 });
 
-describe('insertionIndex', () => {
-  it('goes after equals', () => {
-    expect(insertionIndex(['a', 'c', 'e'], 'd')).toBe(2);
-    expect(insertionIndex(['a', 'c', 'e'], 'c')).toBe(2);
-    expect(insertionIndex([], 'c')).toBe(0);
+describe('planPositions', () => {
+  const channel = (id: string, position: number, parentId: string | null = null) => ({
+    id,
+    position,
+    parentId,
+    isCategory: parentId === null,
+  });
+  const games = (...entries: [string, string][]) =>
+    entries.map(([channelId, sortKey]) => ({ channelId, sortKey }));
+
+  it('sends nothing when all is in order, equal positions included', () => {
+    const channels = [channel('1', 0), channel('5', 3, '1'), channel('6', 3, '1')];
+    expect(planPositions(channels, ['1'], games(['5', 'a'], ['6', 'b']))).toEqual([]);
+  });
+
+  it('puts a new channel in place by name', () => {
+    const channels = [
+      channel('1', 0),
+      channel('5', 0, '1'),
+      channel('6', 1, '1'),
+      channel('7', 9, '1'),
+    ];
+    expect(planPositions(channels, ['1'], games(['5', 'a'], ['6', 'c'], ['7', 'b']))).toEqual([
+      { id: '7', position: 1 },
+      { id: '6', position: 2 },
+    ]);
+  });
+
+  it("leaves a person's channels where they are", () => {
+    const channels = [
+      channel('1', 0),
+      channel('5', 0, '1'),
+      channel('8', 1, '1'),
+      channel('6', 2, '1'),
+    ];
+    expect(planPositions(channels, ['1'], games(['5', 'b'], ['6', 'a']))).toEqual([
+      { id: '6', position: 0 },
+      { id: '5', position: 2 },
+    ]);
+  });
+
+  it("puts a new category after its sibling and keeps the others' order", () => {
+    const channels = [channel('1', 0), channel('2', 1), channel('3', 2), channel('9', 3)];
+    expect(planPositions(channels, ['2', '9'], [])).toEqual([
+      { id: '9', position: 2 },
+      { id: '3', position: 3 },
+    ]);
   });
 });
 

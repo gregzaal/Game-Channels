@@ -145,6 +145,11 @@ export class PresenceReader {
     return this.servers.get(guildId)?.synced ?? false;
   }
 
+  /** Every server something is known about. */
+  guildIds(): string[] {
+    return [...this.servers.keys()];
+  }
+
   /** Everyone playing something in a server now, with one entry per game. */
   *playingIn(guildId: string): Generator<PlayingChange> {
     for (const [userId, games] of this.servers.get(guildId)?.playing ?? []) {

@@ -1,0 +1,203 @@
+import {
+  LIMIT_FLAG_DEFAULTS,
+  limitsProblem,
+  parseGuildSettings,
+  RUNTIME_FLAGS,
+  type ActivityRepository,
+  type GuildGameRepository,
+  type GuildResourceRepository,
+  type GuildSettings,
+  type GuildSettingsReader,
+  type Limits,
+  type Logger,
+  type MembershipRepository,
+  type MemberPrefsRepository,
+  type OperationRepository,
+  type RuntimeFlagsRepository,
+  type SettingsRepository,
+  type UpdateRepository,
+} from '@game-channels/core';
+import type { MemberInfo } from '../../gateway/members.js';
+import type { CreationGate } from '../../runtime/creationGate.js';
+import type { GuildDispatcher } from '../../runtime/dispatcher.js';
+import type { DiscordActions } from './discordActions.js';
+
+/** Runs `fn` later and returns a function that cancels it. */
+export type Schedule = (ms: number, fn: () => void) => () => void;
+
+export interface GamesDeps {
+  games: GuildGameRepository;
+  memberships: MembershipRepository;
+  operations: OperationRepository;
+  resources: GuildResourceRepository;
+  updates: UpdateRepository;
+  activity: Pick<ActivityRepository, 'countPlayers'>;
+  settings: GuildSettingsReader;
+  changeSettings: Pick<SettingsRepository, 'change'>;
+  /** `setAutoAdd` must be the detector's, which forgets what is in memory first. */
+  prefs: Pick<MemberPrefsRepository, 'optedOut' | 'isAutoAdd' | 'setAutoAdd'>;
+  flags: Pick<RuntimeFlagsRepository, 'getAll'>;
+  discord: DiscordActions;
+  /** Null means the person isn't in the server. Throws when Discord didn't answer in full. */
+  lookup: (
+    guildId: string,
+    userIds: readonly string[],
+  ) => Promise<ReadonlyMap<string, MemberInfo | null>>;
+  gate: CreationGate;
+  dispatcher: Pick<GuildDispatcher, 'dispatch'>;
+  /** Detection keeps the matches in memory. */
+  onMatchesChanged: (guildId: string) => void;
+  logger: Logger;
+  now?: () => Date;
+  schedule?: Schedule;
+}
+
+/** The runtime flags this feature follows. */
+export interface Policy {
+  /** Nothing automatic happens. */
+  paused: boolean;
+  /** Channels are created and people added, but nothing else happens to channels. */
+  hold: boolean;
+  noDailyPass: boolean;
+  /** Unused channels are archived instead of removed. */
+  keepUnused: boolean;
+  /** No archive is deleted for its age, whatever a server chose. */
+  keepArchives: boolean;
+  limits: Limits;
+}
+
+const LIMIT_FLAGS: Record<keyof Limits, string> = {
+  rolePromoteAt: RUNTIME_FLAGS.ROLE_PROMOTE_AT,
+  roleDemoteBelow: RUNTIME_FLAGS.ROLE_DEMOTE_BELOW,
+  roleReserve: RUNTIME_FLAGS.ROLE_RESERVE,
+  directPressureAt: RUNTIME_FLAGS.DIRECT_PRESSURE_AT,
+  directMax: RUNTIME_FLAGS.DIRECT_MAX,
+  threadsFrom: RUNTIME_FLAGS.THREADS_FROM,
+  channelsBelow: RUNTIME_FLAGS.CHANNELS_BELOW,
+  autoCreatesPerDay: RUNTIME_FLAGS.AUTO_CREATES_PER_DAY,
+  categorySize: RUNTIME_FLAGS.CATEGORY_SIZE,
+};
+
+export function readPolicy(flags: Record<string, unknown>, logger: Logger): Policy {
+  const limits: Limits = { ...LIMIT_FLAG_DEFAULTS };
+  for (const [name, flag] of Object.entries(LIMIT_FLAGS)) {
+    const value = flags[flag];
+    if (typeof value === 'number') limits[name as keyof Limits] = value;
+  }
+  const problem = limitsProblem(limits);
+  if (problem)
+    logger.error({ problem }, 'the limit flags do not work together, using the defaults');
+  return {
+    paused: flags[RUNTIME_FLAGS.GLOBAL_PAUSE] === true,
+    hold: flags[RUNTIME_FLAGS.HOLD] === true,
+    noDailyPass: flags[RUNTIME_FLAGS.SWEEP_DISABLED] === true,
+    keepUnused: flags[RUNTIME_FLAGS.REMOVE_UNUSED_DISABLED] === true,
+    keepArchives: flags[RUNTIME_FLAGS.DELETE_ARCHIVED_DISABLED] === true,
+    limits: problem ? { ...LIMIT_FLAG_DEFAULTS } : limits,
+  };
+}
+
+const POLICY_MS = 5_000;
+
+/** What the parts of this feature share: the dependencies, timers and queued work. */
+export class GamesContext {
+  readonly now: () => Date;
+  private policyCache: { at: number; policy: Policy } | undefined;
+  private readonly listeners = new Set<(guildId: string) => void>();
+  private readonly timers = new Set<() => void>();
+  private readonly pending = new Set<Promise<unknown>>();
+  private stopped = false;
+
+  constructor(readonly deps: GamesDeps) {
+    this.now = deps.now ?? (() => new Date());
+  }
+
+  /** Read from the database now. For whatever can't be taken back. */
+  async freshPolicy(): Promise<Policy> {
+    this.policyCache = undefined;
+    return this.policy();
+  }
+
+  async policy(): Promise<Policy> {
+    const at = this.now().getTime();
+    if (!this.policyCache || at - this.policyCache.at >= POLICY_MS) {
+      const policy = readPolicy(await this.deps.flags.getAll(), this.deps.logger);
+      this.policyCache = { at, policy };
+    }
+    return this.policyCache.policy;
+  }
+
+  async settings(guildId: string): Promise<GuildSettings> {
+    return parseGuildSettings((await this.deps.settings.ensure(guildId)).settings);
+  }
+
+  /**
+   * Queues work for a server that nobody waits for. Resolves to undefined if it failed,
+   * after logging it.
+   */
+  run<T>(guildId: string, name: string, task: () => Promise<T>): Promise<T | undefined> {
+    if (this.stopped) return Promise.resolve(undefined);
+    return this.track(
+      this.deps.dispatcher.dispatch(guildId, `games: ${name}`, task).catch((err: unknown) => {
+        if (!this.stopped) this.deps.logger.warn({ err, guildId, task: name }, 'games work failed');
+        return undefined;
+      }),
+    );
+  }
+
+  /** Work outside the queue that {@link settled} should wait for. */
+  track<T>(work: Promise<T>): Promise<T> {
+    this.pending.add(work);
+    const done = (): void => void this.pending.delete(work);
+    work.then(done, done);
+    return work;
+  }
+
+  /** Returns a function that cancels it. Cancelled by {@link stop} as well. */
+  later(ms: number, fn: () => void): () => void {
+    if (this.stopped) return () => undefined;
+    const schedule = this.deps.schedule ?? realSchedule;
+    const cancel = (): void => {
+      this.timers.delete(cancel);
+      stop();
+    };
+    const stop = schedule(ms, () => {
+      this.timers.delete(cancel);
+      if (!this.stopped) fn();
+    });
+    this.timers.add(cancel);
+    return cancel;
+  }
+
+  onChanged(listener: (guildId: string) => void): () => void {
+    this.listeners.add(listener);
+    return () => void this.listeners.delete(listener);
+  }
+
+  /** Something the directory shows may be different. */
+  changed(guildId: string): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(guildId);
+      } catch (err) {
+        this.deps.logger.error({ err, guildId }, 'a games listener failed');
+      }
+    }
+  }
+
+  /** Waits until no work is queued or running. Timers don't count. */
+  async settled(): Promise<void> {
+    while (this.pending.size > 0) await Promise.allSettled([...this.pending]);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    for (const cancel of [...this.timers]) cancel();
+  }
+}
+
+const realSchedule: Schedule = (ms, fn) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};

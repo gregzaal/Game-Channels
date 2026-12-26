@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { DEFAULT_FLEET, FLEETS } from './domain/fleets.js';
+
+const REPOSITORY_URL = 'https://github.com/gregzaal/Game-Channels';
 /**
  * Application configuration, validated with zod at startup. The process should
  * fail fast on invalid/missing config (see {@link loadConfig}).
@@ -109,6 +111,11 @@ export const configSchema = z
       .string()
       .regex(/^<@&?\d{17,20}>$/, 'ADMIN_MENTION must look like <@123...> or <@&123...>')
       .optional(),
+
+    /** Where the links in the bot's messages go. */
+    docsUrl: z.string().url().default(`${REPOSITORY_URL}#readme`),
+    supportUrl: z.string().url().default(`${REPOSITORY_URL}/issues`),
+    privacyUrl: z.string().url().default(`${REPOSITORY_URL}#what-it-stores`),
 
     /**
      * Dead-man's switch. The in-process watcher GETs here on every healthy
@@ -336,6 +343,9 @@ function envToInput(env: NodeJS.ProcessEnv): Record<string, unknown> {
     httpPort: e.HTTP_PORT,
     adminChannelId: e.ADMIN_CHANNEL_ID,
     adminMention: e.ADMIN_MENTION,
+    docsUrl: e.DOCS_URL,
+    supportUrl: e.SUPPORT_URL,
+    privacyUrl: e.PRIVACY_URL,
     watchdogPingUrl: e.WATCHDOG_PING_URL,
     diagnosticsToken: e.DIAGNOSTICS_TOKEN,
     logLevel: e.LOG_LEVEL,

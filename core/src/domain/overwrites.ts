@@ -28,6 +28,7 @@ export const PERMISSIONS = {
   sendMessages: 1n << 11n,
   readMessageHistory: 1n << 16n,
   manageRoles: 1n << 28n,
+  manageThreads: 1n << 34n,
   createPublicThreads: 1n << 35n,
   createPrivateThreads: 1n << 36n,
   sendMessagesInThreads: 1n << 38n,

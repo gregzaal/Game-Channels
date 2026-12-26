@@ -51,6 +51,7 @@ describe('permission bits', () => {
       sendMessages: 0x800n,
       readMessageHistory: 0x10000n,
       manageRoles: 0x10000000n,
+      manageThreads: 0x400000000n,
       createPublicThreads: 0x800000000n,
       createPrivateThreads: 0x1000000000n,
       sendMessagesInThreads: 0x4000000000n,

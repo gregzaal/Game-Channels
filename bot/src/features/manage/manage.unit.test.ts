@@ -1,0 +1,492 @@
+import { PermissionFlagsBits } from 'discord.js';
+import { describe, expect, it, vi } from 'vitest';
+import type { Feature } from '../../interactions/router.js';
+import { GUILD, testRouter, USER, type FakeOptions, type Kind } from '../../test/interactions.js';
+import { ids } from '../../ui/ids.js';
+import { checkMessage, checkModal, list, longName, snowflake } from '../../ui/testUtils.js';
+import { deleteNoticeView } from '../../ui/views/updates.js';
+import { message, text } from '../../ui/components.js';
+import { createManage } from './index.js';
+import { CardPermissions, type CommandPermissions } from './permissions.js';
+import type { Done, ManageService, SuggestionResult } from './types.js';
+
+const MANAGE = PermissionFlagsBits.ManageChannels;
+/** A moderator pressing on a public card, and on a panel only they see. */
+const PUBLIC: FakeOptions = { permissions: MANAGE };
+const PANEL: FakeOptions = { ephemeral: true };
+
+/** A server with some games, a suggestion card, a quiet report and a problem card. */
+function fakeService(count = 3) {
+  const games = list(count, (i) => ({
+    id: i + 1,
+    name: `Game ${i + 1}`,
+    archived: false,
+    week: i % 7,
+  }));
+  const ignored = new Set<number>();
+  const card = { open: true };
+  const problem = { open: true };
+  const back = new Set<number>();
+  const notice = { kept: new Set<number>(), deleted: new Set<number>(), off: false };
+  const find = (id: number) => games.find((g) => g.id === id && !ignored.has(g.id));
+  const remove = (id: number) =>
+    games.splice(
+      games.findIndex((g) => g.id === id),
+      1,
+    );
+  const change = (id: number, archived: boolean): Done => {
+    const game = find(id);
+    if (!game) return { result: 'unknown_game' };
+    if (game.archived === archived) return { result: 'already', name: game.name };
+    game.archived = archived;
+    return { result: 'done', name: game.name };
+  };
+  const service = {
+    listGames: vi.fn(async () => games.filter((g) => !ignored.has(g.id))),
+    gameDetail: vi.fn(async (_g: string, id: number) => {
+      const game = find(id);
+      return game
+        ? {
+            ...game,
+            channelId: snowflake(id),
+            channelName: `game-${id}`,
+            thread: false,
+            roleId: null,
+            members: 4,
+            matchNames: [game.name],
+          }
+        : null;
+    }),
+    editGame: vi.fn(async (_g: string, id: number) =>
+      find(id) ? ('ok' as const) : ('unknown_game' as const),
+    ),
+    merge: vi.fn(async (_g: string, from: number, into: number) => {
+      const a = find(from);
+      const b = find(into);
+      if (!a || !b) return { result: 'unknown_game' as const };
+      remove(from);
+      return {
+        result: 'merged' as const,
+        into: { id: into, name: b.name, channelId: snowflake(into) },
+        moved: 2,
+        fromName: a.name,
+        intoName: b.name,
+      };
+    }),
+    archive: vi.fn(async (_g: string, id: number) => change(id, true)),
+    restore: vi.fn(async (_g: string, id: number) => change(id, false)),
+    ignore: vi.fn(async (_g: string, id: number): Promise<Done> => {
+      const game = find(id);
+      if (!game) return { result: 'unknown_game' };
+      ignored.add(id);
+      return { result: 'done', name: game.name };
+    }),
+    deleteGame: vi.fn(async (_g: string, id: number) => {
+      if (!find(id)) return { result: 'unknown_game' as const };
+      remove(id);
+      return { result: 'deleted' as const, channelName: `game-${id}` };
+    }),
+    undoManage: vi.fn(async (_g: string, id: number) => {
+      const undone = ignored.delete(id) || change(id, false).result === 'done';
+      return { result: undone ? ('undone' as const) : ('too_late' as const), name: 'G' };
+    }),
+    suggestion: vi.fn(async () => ({ name: 'Hades II', week: 5, open: card.open })),
+    resolveSuggestion: vi.fn(
+      async (
+        _g: string,
+        _id: number,
+        choice: { action: string; intoId?: number },
+      ): Promise<SuggestionResult> => {
+        if (!card.open) return { result: 'already_resolved' };
+        card.open = false;
+        const name = 'Hades II';
+        if (choice.action === 'create') return { result: 'started', gameId: 1, name };
+        if (choice.action === 'later') return { result: 'later', name, askAgainAt: 10 };
+        if (choice.action === 'never') return { result: 'never', name };
+        return { result: 'merged', name, intoName: 'Game 1' };
+      },
+    ),
+    undoSuggestion: vi.fn(async () => {
+      const result = card.open ? ('too_late' as const) : ('undone' as const);
+      card.open = true;
+      return { result };
+    }),
+    reportBack: vi.fn(async (_g: string, updateId: number, chosen: number[] | 'all') => {
+      if (updateId !== 7) return null;
+      for (const id of chosen === 'all' ? [1, 2] : chosen) back.add(id);
+      const quiet = (id: number) => ({ id, name: `Game ${id}`, idleDays: 61 });
+      return { days: 60, archived: [quiet(1)], removed: [quiet(2)], backIds: [...back], more: 0 };
+    }),
+    resolveRemoved: vi.fn<ManageService['resolveRemoved']>(async ({ choice }) => {
+      if (!problem.open) return { result: 'already_resolved' };
+      problem.open = false;
+      return { result: choice === 'recreate' ? 'started' : 'stopped', name: 'Game 1' };
+    }),
+    keepArchives: vi.fn(async (_g: string, updateId: number, chosen: number[] | 'all') => {
+      if (updateId !== 8) return null;
+      for (const id of chosen === 'all' ? [1, 2] : chosen) {
+        if (!notice.deleted.has(id)) notice.kept.add(id);
+      }
+      return {
+        deleteOn: new Date(Date.UTC(2027, 1, 1)),
+        games: [1, 2].map((id) => ({ id, name: `Game ${id}` })),
+        keptIds: [...notice.kept],
+        deletedIds: [...notice.deleted],
+        off: notice.off,
+      };
+    }),
+  } satisfies ManageService;
+  return { service, games, card, notice };
+}
+
+function setup(count?: number, options: { blocked?: boolean; grants?: CommandPermissions[] } = {}) {
+  const fake = fakeService(count);
+  const settings = {
+    get: vi.fn(async () => ({ deleteArchivedAfterDays: null })),
+    change: vi.fn(async () => undefined),
+  };
+  const manage = createManage({
+    managing: true,
+    service: fake.service,
+    settings,
+    dashboard: async () => message([text('the dashboard')]),
+    source: {
+      applicationId: 'app',
+      setupCommandId: () => 'setup-command',
+      fetch: async () => options.grants ?? [],
+    },
+  });
+  const setupFeature: Feature = { name: 'setup', ...manage.setup };
+  const router = testRouter(
+    [...manage.features, setupFeature],
+    options.blocked ? async () => false : undefined,
+  );
+  return { ...fake, ...router, settings, manage };
+}
+
+const merge = (into: number) => ({ into0: { values: [String(into)] } });
+const sure = { sure: { values: ['yes'] } };
+const edit = { name: { value: 'New' }, names: { value: 'New\nOld' }, channel: { values: [] } };
+
+/** Everything that can be pressed or sent. */
+const EVERY: [Kind, string, FakeOptions['fields']?, string[]?][] = [
+  ['button', ids.mg.open(1)],
+  ['button', ids.mg.merge(1)],
+  ['button', ids.mg.edit(1)],
+  ['button', ids.mg.delete(1)],
+  ['button', ids.mg.archive(1)],
+  ['button', ids.mg.restore(1)],
+  ['button', ids.mg.ignore(1)],
+  ['button', ids.mg.undo(1)],
+  ['modal', ids.mg.saveMerge(1), merge(2)],
+  ['modal', ids.mg.saveEdit(1), edit],
+  ['modal', ids.mg.saveDelete(1), sure],
+  ['button', ids.sug.create(5)],
+  ['button', ids.sug.later(5)],
+  ['button', ids.sug.never(5)],
+  ['button', ids.sug.merge(5)],
+  ['button', ids.sug.undo(5)],
+  ['modal', ids.sug.saveMerge(5), merge(2)],
+  ['select', ids.quiet.back(7), undefined, ['1']],
+  ['button', ids.quiet.undo(7)],
+  ['select', ids.purge.keep(8), undefined, ['1']],
+  ['button', ids.purge.keepAll(8)],
+  ['button', ids.problem.recreate(9)],
+  ['button', ids.problem.stop(9)],
+  ['button', ids.setup.space()],
+  ['button', ids.setup.purge()],
+  ['select', ids.setup.manage(), undefined, ['1']],
+  ['modal', ids.setup.savePurge(), { purge: { values: ['365'] } }],
+];
+
+const options = (fields: FakeOptions['fields'], values?: string[]): FakeOptions => ({
+  ...PUBLIC,
+  ...(fields ? { fields } : {}),
+  ...(values ? { values } : {}),
+});
+
+describe('every button and form', () => {
+  it.each(EVERY)('answers, and answers again: %s %s', async (kind, id, fields, values) => {
+    const t = setup();
+    for (let n = 0; n < 2; n += 1) {
+      const sent = await t.run(kind, id, options(fields, values));
+      expect(sent.sent.length + sent.shown.length).toBeGreaterThan(0);
+      expect(sent.said()).not.toContain('Something went wrong');
+    }
+  });
+
+  it.each(EVERY)(
+    'refuses an ordinary member on a public message: %s %s',
+    async (kind, id, f, v) => {
+      const t = setup();
+      const sent = await t.run(kind, id, { ...options(f, v), permissions: 0n });
+      expect(sent.said()).toContain("don't have permission");
+      expect(sent.shown).toEqual([]);
+      for (const method of Object.values(t.service)) expect(method).not.toHaveBeenCalled();
+      expect(t.settings.change).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(EVERY)('does nothing in a blocked server: %s %s', async (kind, id, f, v) => {
+    const t = setup(3, { blocked: true });
+    expect((await t.run(kind, id, options(f, v))).said()).toContain("isn't available");
+    for (const method of Object.values(t.service)) expect(method).not.toHaveBeenCalled();
+  });
+
+  it.each(EVERY)('answers even when the service fails: %s %s', async (kind, id, f, v) => {
+    const t = setup();
+    const down = async (): Promise<never> => {
+      throw new Error('the database is down');
+    };
+    for (const method of Object.values(t.service)) method.mockImplementation(down);
+    t.settings.get.mockImplementation(down);
+    t.settings.change.mockImplementation(down);
+    // The dashboard is medium's, so it is the one thing that can't fail here.
+    if (id === ids.setup.space()) return;
+    expect((await t.run(kind, id, options(f, v))).said()).toContain('Something went wrong');
+  });
+
+  it('calls an unreadable ID out of date', async () => {
+    const t = setup();
+    for (const id of ['gc:mg:archive:x', 'gc:sug:create', 'gc:problem:stop:-1', 'gc:mg:gone:1']) {
+      expect((await t.run('button', id, PUBLIC)).said()).toContain('out of date');
+    }
+  });
+});
+
+describe('/managegame', () => {
+  it('archives, restores and stops tracking, once however often pressed', async () => {
+    const t = setup();
+    const first = await t.run('button', ids.mg.archive(1), PANEL);
+    expect(first.how()).toEqual(['update']);
+    expect(first.said()).toContain('Archiving');
+    const second = await t.run('button', ids.mg.archive(1), PANEL);
+    expect(second.how()).toEqual(['reply']);
+    expect(second.said()).toContain('already archived');
+
+    expect((await t.run('button', ids.mg.undo(1), PANEL)).how()).toEqual(['update']);
+    expect((await t.run('button', ids.mg.undo(1), PANEL)).said()).toContain('too late');
+    expect((await t.run('button', ids.mg.restore(1), PANEL)).said()).toContain('already back');
+
+    await t.run('button', ids.mg.ignore(1), PANEL);
+    expect((await t.run('button', ids.mg.ignore(1), PANEL)).said()).toContain('not here');
+  });
+
+  it('copes with a game deleted between opening a form and sending it', async () => {
+    const t = setup();
+    for (const id of [ids.mg.delete(1), ids.mg.edit(1), ids.mg.merge(1)]) {
+      checkModal((await t.run('button', id, PANEL)).shown[0]!);
+    }
+    await t.run('modal', ids.mg.saveDelete(1), { ...PANEL, fields: sure });
+    for (const [id, fields] of [
+      [ids.mg.saveDelete(1), sure],
+      [ids.mg.saveEdit(1), edit],
+      [ids.mg.saveMerge(1), merge(2)],
+    ] as const) {
+      expect((await t.run('modal', id, { ...PANEL, fields })).said()).toContain('not here');
+    }
+    for (const id of [ids.mg.delete(1), ids.mg.edit(1), ids.mg.merge(1), ids.mg.open(1)]) {
+      const sent = await t.run('button', id, PANEL);
+      expect(sent.shown).toEqual([]);
+      expect(sent.said()).toContain('not here');
+    }
+  });
+
+  it('needs the box ticked to delete, and another game to merge into', async () => {
+    const t = setup(1);
+    const unsure = await t.run('modal', ids.mg.saveDelete(1), { ...PANEL, fields: {} });
+    expect(unsure.said()).toContain('Tick the box');
+    expect(t.service.deleteGame).not.toHaveBeenCalled();
+    expect((await t.run('button', ids.mg.merge(1), PANEL)).said()).toContain('no other game');
+    const self = await t.run('modal', ids.mg.saveMerge(1), { ...PANEL, fields: merge(1) });
+    expect(self.said()).toContain('different game');
+    expect(t.service.merge).not.toHaveBeenCalled();
+  });
+
+  it('works with more games than a form can list', async () => {
+    const t = setup(130);
+    checkModal((await t.run('button', ids.mg.merge(1), PANEL)).shown[0]!);
+  });
+
+  it('finds the game by suggestion or by typed name', async () => {
+    const t = setup(30);
+    const command = t.manage.features[0]!.commands![0]!;
+    for (const [typed, expected] of [
+      ['2', 'Game 2'],
+      ['game 2', 'Game 2'],
+      ['nothing', 'not here'],
+    ]) {
+      const reply = vi.fn(async () => undefined);
+      await command.run({
+        guildId: GUILD,
+        interaction: { options: { getString: () => typed }, user: { id: USER } } as never,
+        respond: { reply } as never,
+        args: [],
+        logger: {} as never,
+      });
+      expect(JSON.stringify(reply.mock.calls)).toContain(expected);
+    }
+    const respond = vi.fn(async () => undefined);
+    await command.autocomplete!({ options: { getFocused: () => '' }, respond } as never, GUILD);
+    expect((respond.mock.calls[0] as unknown[][])[0]).toHaveLength(25);
+  });
+});
+
+describe('public cards', () => {
+  it('keeps the first answer when two people press', async () => {
+    const t = setup();
+    const [a, b] = await Promise.all([
+      t.run('button', ids.sug.create(5), PUBLIC),
+      t.run('button', ids.sug.never(5), { ...PUBLIC, userId: snowflake(2) }),
+    ]);
+    expect(a.how()).toEqual(['update']);
+    expect(a.said()).toContain('is getting a channel');
+    expect(b.how()).toEqual(['reply']);
+    expect(b.said()).toContain('already answered');
+    expect((await t.run('button', ids.sug.merge(5), PUBLIC)).shown).toEqual([]);
+  });
+
+  it('puts the question back on Undo, once', async () => {
+    const t = setup();
+    await t.run('button', ids.sug.later(5), PUBLIC);
+    expect((await t.run('button', ids.sug.undo(5), PUBLIC)).said()).toContain('Make a channel');
+    expect((await t.run('button', ids.sug.undo(5), PUBLIC)).said()).toContain('too late');
+  });
+
+  it('adds a suggestion to an existing game', async () => {
+    const t = setup();
+    checkModal((await t.run('button', ids.sug.merge(5), PUBLIC)).shown[0]!);
+    const sent = await t.run('modal', ids.sug.saveMerge(5), { ...PUBLIC, fields: merge(1) });
+    expect(sent.said()).toContain('now counts as');
+  });
+
+  it('redraws the quiet report as games come back', async () => {
+    const t = setup();
+    const one = await t.run('select', ids.quiet.back(7), { ...PUBLIC, values: ['1'] });
+    expect(one.how()).toEqual(['update']);
+    expect(one.said()).toContain('Brought back (1)');
+    const all = await t.run('button', ids.quiet.undo(7), PUBLIC);
+    expect(all.said()).toContain('Brought back (2)');
+    expect((await t.run('button', ids.quiet.undo(99), PUBLIC)).said()).toContain('out of date');
+  });
+
+  it('answers a problem card once', async () => {
+    const t = setup();
+    expect((await t.run('button', ids.problem.stop(9), PUBLIC)).said()).toContain('no longer');
+    expect((await t.run('button', ids.problem.recreate(9), PUBLIC)).how()).toEqual(['reply']);
+  });
+
+  it('opens a private panel from Manage, and saves the Old archives choice', async () => {
+    const t = setup();
+    expect((await t.run('button', ids.mg.open(1), PUBLIC)).how()).toEqual(['reply']);
+    checkModal((await t.run('button', ids.setup.purge(), PANEL)).shown[0]!);
+    const fields = { purge: { values: ['730'] } };
+    const saved = await t.run('modal', ids.setup.savePurge(), { ...PANEL, fields });
+    expect(t.settings.change).toHaveBeenCalledWith(GUILD, { deleteArchivedAfterDays: 730 });
+    expect(saved.said()).toContain('2 years');
+  });
+});
+
+describe('the notice before old archives are deleted', () => {
+  const pick = { ...PUBLIC, values: ['1'] };
+
+  it('keeps the chosen ones, then all, however often pressed', async () => {
+    const t = setup();
+    const one = await t.run('select', ids.purge.keep(8), pick);
+    expect(one.how()).toEqual(['update']);
+    expect(one.said()).toContain('Keeping (1)');
+    expect(one.said()).toContain('will be deleted');
+    const [a, b] = await Promise.all([
+      t.run('button', ids.purge.keepAll(8), PUBLIC),
+      t.run('button', ids.purge.keepAll(8), { ...PUBLIC, userId: snowflake(2) }),
+    ]);
+    for (const sent of [a, b]) {
+      expect(sent.said()).toContain('Keeping (2)');
+      expect(sent.said()).not.toContain('gc:purge');
+    }
+  });
+
+  it('says what was already deleted, or that the setting is off', async () => {
+    const t = setup();
+    t.notice.deleted.add(1).add(2);
+    const late = await t.run('button', ids.purge.keepAll(8), PUBLIC);
+    expect(late.said()).toContain('Deleted (2)');
+    expect(late.said()).not.toContain('gc:purge');
+
+    const off = setup();
+    off.notice.off = true;
+    const sent = await off.run('select', ids.purge.keep(8), pick);
+    expect(sent.said()).toContain('Nothing will be deleted');
+    expect(sent.said()).not.toContain('gc:purge');
+    expect((await off.run('button', ids.purge.keepAll(99), PUBLIC)).said()).toContain(
+      'out of date',
+    );
+  });
+
+  it.each([1, 25])('is within Discord limits with %i games in every state', (count) => {
+    const games = list(count, (i) => ({ id: i + 1, name: longName(i) }));
+    const all = games.map((g) => g.id);
+    const half = all.slice(0, Math.ceil(count / 2));
+    for (const state of [
+      { keptIds: [], deletedIds: [] },
+      { keptIds: half, deletedIds: [] },
+      { keptIds: all, deletedIds: [] },
+      { keptIds: half, deletedIds: all.slice(half.length) },
+      { keptIds: [], deletedIds: all },
+      { keptIds: [], deletedIds: [], off: true },
+    ]) {
+      checkMessage(deleteNoticeView({ updateId: 1, deleteOn: new Date(0), games, ...state }));
+    }
+  });
+
+  it('refuses to leave a channel out', () => {
+    const games = list(26, (i) => ({ id: i + 1, name: 'x' }));
+    const input = { updateId: 1, deleteOn: new Date(0), games, keptIds: [], deletedIds: [] };
+    expect(() => deleteNoticeView(input)).toThrow(/at most/);
+  });
+});
+
+describe('who may use a card', () => {
+  const press = { user: { id: USER }, member: { roles: ['mods'] } };
+  const allows = (grants: CommandPermissions[]) =>
+    new CardPermissions({
+      applicationId: 'app',
+      setupCommandId: () => 'cmd',
+      fetch: async () => grants,
+    }).allows(press as never, GUILD);
+  const role = (id: string, permission: boolean) => ({ id, type: 1, permission });
+  const user = (permission: boolean) => ({ id: USER, type: 2, permission });
+
+  it('follows the Integrations settings for /setup', async () => {
+    expect(await allows([])).toBe(false);
+    expect(await allows([{ id: 'cmd', permissions: [role('mods', true)] }])).toBe(true);
+    expect(await allows([{ id: 'cmd', permissions: [role('others', true)] }])).toBe(false);
+    expect(await allows([{ id: 'cmd', permissions: [role(GUILD, true)] }])).toBe(true);
+    expect(await allows([{ id: 'cmd', permissions: [role('mods', true), user(false)] }])).toBe(
+      false,
+    );
+    expect(await allows([{ id: 'app', permissions: [role('mods', true)] }])).toBe(true);
+    // The command's own settings replace the application's.
+    expect(
+      await allows([
+        { id: 'app', permissions: [role('mods', true)] },
+        { id: 'cmd', permissions: [role('mods', false)] },
+      ]),
+    ).toBe(false);
+  });
+
+  it('keeps the answer until it is told of a change', async () => {
+    const fetch = vi.fn(async () => []);
+    const permissions = new CardPermissions({
+      applicationId: 'app',
+      setupCommandId: () => 'cmd',
+      fetch,
+    });
+    await permissions.allows(press as never, GUILD);
+    await permissions.allows(press as never, GUILD);
+    expect(fetch).toHaveBeenCalledOnce();
+    permissions.invalidate(GUILD);
+    await permissions.allows(press as never, GUILD);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+});

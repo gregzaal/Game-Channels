@@ -69,6 +69,8 @@ export function suggestDoneView(input: SuggestDoneInput): MessageView {
 export const suggestCopy = {
   created: (channelId: string, userId: string, members: number) =>
     `**${channel(channelId)} created** by ${user(userId)}. ${plural(members, 'member')} added.`,
+  creating: (name: string, userId: string) =>
+    `**${mdName(name)}** is getting a channel. Approved by ${user(userId)}.`,
   later: (name: string, userId: string, askAgainAt: number) =>
     `**${mdName(name)}** skipped by ${user(userId)}. I will ask again if ${askAgainAt} people play it in a week.`,
   never: (name: string, userId: string) =>
@@ -186,3 +188,90 @@ export const noteCopy = {
   back: (channelId: string, players: number) =>
     `${channel(channelId)} is back, because ${players} people played it this week. Everyone who was in it can see it again.`,
 };
+
+export interface ProblemInput {
+  updateId: number;
+  text: string;
+  /** For a channel someone deleted. */
+  choices?: 'removed';
+}
+
+/** A card about something that needs an admin. */
+export function problemView({ updateId, text: body, choices }: ProblemInput): MessageView {
+  const buttons =
+    choices === 'removed'
+      ? [
+          row(
+            button(ids.problem.recreate(updateId), 'Recreate', 'primary'),
+            button(ids.problem.stop(updateId), 'Stop tracking'),
+          ),
+        ]
+      : [];
+  return message([container(ACCENT, text(body), ...buttons)]);
+}
+
+export interface DeleteNoticeInput {
+  updateId: number;
+  /** When the channels are deleted. At least 30 days after the notice is posted. */
+  deleteOn: Date;
+  /** Every channel the notice covers, 25 at most. One that isn't listed is never deleted. */
+  games: { id: number; name: string }[];
+  keptIds: number[];
+  deletedIds: number[];
+  /** Deleting old archives has been switched off since. */
+  off?: boolean;
+}
+
+export const NOTICE_GAMES = 25;
+
+/** Warns that archived channels will be deleted, and offers to keep them. */
+export function deleteNoticeView(input: DeleteNoticeInput): MessageView {
+  const { updateId, games, off = false } = input;
+  // Refused rather than cut short, so that a channel is never left out without anyone knowing.
+  if (games.length > NOTICE_GAMES) throw new Error(`A notice covers ${NOTICE_GAMES} games at most`);
+  const kept = new Set(input.keptIds);
+  const deleted = new Set(input.deletedIds);
+  const gone = games.filter((g) => deleted.has(g.id));
+  const saved = games.filter((g) => !deleted.has(g.id) && kept.has(g.id));
+  const due = games.filter((g) => !deleted.has(g.id) && !kept.has(g.id));
+  const open = !off && due.length > 0;
+  const names = (list: typeof games) =>
+    fitList(
+      list.map((g) => mdName(g.name)),
+      1100,
+    );
+  const channels = (n: number) => plural(n, 'archived channel');
+
+  const date = `<t:${Math.floor(input.deleteOn.getTime() / 1000)}:D>`;
+  const head = open
+    ? `### ${channels(due.length)} will be deleted\nOn ${date} I will delete ${due.length > 1 ? 'these' : 'this one'} and every message in ${due.length > 1 ? 'them' : 'it'}. That cannot be undone.`
+    : off && due.length
+      ? '### Nothing will be deleted\nDeleting old archives has been switched off.'
+      : gone.length
+        ? '### Old archives deleted'
+        : '### Keeping these archives\nNothing here will be deleted.';
+
+  const children: InContainer[] = [text(head)];
+  if (open) children.push(text(names(due)));
+  if (saved.length) {
+    children.push(
+      text(
+        `**Keeping (${saved.length})**\n${names(saved)}\n-# I will not delete ${saved.length > 1 ? 'these' : 'this one'} unless someone changes that.`,
+      ),
+    );
+  }
+  if (gone.length) children.push(text(`**Deleted (${gone.length})**\n${names(gone)}`));
+  if (open) {
+    children.push(
+      row(
+        stringSelect(
+          ids.purge.keep(updateId),
+          due.map((g) => ({ value: String(g.id), label: plainName(g.name) })),
+          { placeholder: 'Choose which to keep', min: 1, max: due.length },
+        ),
+      ),
+      row(button(ids.purge.keepAll(updateId), 'Keep all', 'primary')),
+    );
+  }
+  return message([container(open ? ACCENT : MUTED, ...children)]);
+}

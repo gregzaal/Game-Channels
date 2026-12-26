@@ -1,11 +1,9 @@
 import type { GameKind, MatchDisposition } from './gameTypes.js';
 import { cleanGameName, gameSortKey, normaliseGameName } from './names.js';
 
-/** Discord activity types that mean a game: Playing and Competing. */
-const GAME_ACTIVITY_TYPES: ReadonlySet<number> = new Set([0, 5]);
-
+/** Whether a Discord activity type means a game. Only 0, Playing, does. */
 export function isGameActivity(type: number): boolean {
-  return GAME_ACTIVITY_TYPES.has(type);
+  return type === 0;
 }
 
 /**
@@ -218,11 +216,14 @@ function decide(
 
 /**
  * Whether to offer two of a server's games as a merge: the same words with different
- * spacing or punctuation, or at least two words in common and one word apart.
+ * spacing or punctuation, a beta or demo of the other, or at least two words in common and
+ * one word apart.
+ *
+ * Never two that differ by a number, such as "Modern Warfare II" and "III".
  */
 export function looksLikeSameGame(a: string, b: string): boolean {
-  const left = words(a);
-  const right = words(b);
+  const left = words(baseGameName(a) ?? a);
+  const right = words(baseGameName(b) ?? b);
   if (left.join('') === right.join('')) return left.length > 0;
   if (Math.abs(left.length - right.length) > 1) return false;
 
@@ -236,6 +237,11 @@ export function looksLikeSameGame(a: string, b: string): boolean {
   ) {
     end++;
   }
+  const differ = [
+    ...left.slice(start, left.length - end),
+    ...right.slice(start, right.length - end),
+  ];
+  if (differ.some((w) => /\d|^[ivx]+$/.test(w))) return false;
   const apart = Math.max(left.length, right.length) - start - end;
   return apart === 1 && start + end >= 2;
 }

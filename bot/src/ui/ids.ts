@@ -50,12 +50,27 @@ export const ids = {
     customize: fixed('setup', 'customize'),
     manage: fixed('setup', 'manage'),
     add: fixed('setup', 'add'),
+    saveAdd: fixed('setup', 'save-add'),
+    /** Agrees to use an existing channel for a game, which is a `games.id`. */
+    adopt: (channelId: string, gameId: number) => customId('setup', 'adopt', channelId, gameId),
+    /** Takes the question away. */
+    dismiss: fixed('setup', 'dismiss'),
     pause: byState('setup', 'pause'),
     purge: fixed('setup', 'purge'),
     savePurge: fixed('setup', 'save-purge'),
     space: fixed('setup', 'space'),
   },
   welcome: { save: fixed('welcome', 'save') },
+  /** The 30 day notice before old archives are deleted. The argument is `updates.id`. */
+  purge: {
+    keep: byNumber('purge', 'keep'),
+    keepAll: byNumber('purge', 'keep-all'),
+  },
+  /** The argument is `updates.id`. */
+  problem: {
+    recreate: byNumber('problem', 'recreate'),
+    stop: byNumber('problem', 'stop'),
+  },
   sug: {
     create: byNumber('sug', 'create'),
     later: byNumber('sug', 'later'),
@@ -76,7 +91,6 @@ export const ids = {
     edit: byNumber('mg', 'edit'),
     saveEdit: byNumber('mg', 'save-edit'),
     undo: byNumber('mg', 'undo'),
-    saveAdd: fixed('mg', 'save-add'),
   },
   quiet: {
     back: byNumber('quiet', 'back'),

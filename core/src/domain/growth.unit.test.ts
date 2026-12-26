@@ -67,7 +67,11 @@ describe('a server that grows', () => {
     const { guild, server, checks } = setUp(40);
     const next = random(7);
     const crowd = people(guild, 400);
-    const pick = () => crowd.filter(() => next() < 0.02);
+    // Half are large enough for a role, which is more than there are roles for.
+    const pick = () => {
+      const share = next() < 0.5 ? 0.3 : 0.02;
+      return crowd.filter(() => next() < share);
+    };
 
     for (let i = 0; i < 600; i++) {
       const word = () => SYLLABLES[Math.floor(next() * SYLLABLES.length)]!;
@@ -75,8 +79,11 @@ describe('a server that grows', () => {
       const name = i % 3 === 0 ? `Call of ${word()}${word()} ${i}` : `${word()}${word()} ${i}`;
       const game = server.createGame(name, pick());
       if (game.channelId && next() < 0.7) guild.channel(game.channelId).humanMessages = 3;
+      server.settleRoles();
       expect(guild.channels.size).toBeLessThanOrEqual(limits.threadsFrom);
+      expect(guild.roles.size).toBeLessThanOrEqual(DISCORD_LIMITS.roles - limits.roleReserve);
     }
+    expect(guild.roles.size).toBe(DISCORD_LIMITS.roles - limits.roleReserve);
     const all = [...server.games.values()];
     const threads = () => all.filter((g) => g.state === 'active' && g.mode === 'thread');
     expect(all.filter((g) => g.channelId).length).toBeGreaterThan(440);

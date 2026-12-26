@@ -11,6 +11,7 @@ import {
   type InContainer,
   type MessageView,
 } from '../components.js';
+import type { JoinResult, LeaveResult } from '../../features/games/service.js';
 import { ids } from '../ids.js';
 import { MAX_TEXT, channel, fitList, mdName, plural, user } from '../text.js';
 
@@ -52,10 +53,13 @@ export function joinedView({ game, result }: JoinedInput): MessageView {
 export interface ChosenInput {
   addedChannelIds: string[];
   leftNames: string[];
+  /** Games that couldn't be changed now. */
+  failedNames?: string[];
 }
 
-export function chosenView({ addedChannelIds, leftNames }: ChosenInput): MessageView {
-  const half = MAX_TEXT / 2 - 150;
+export function chosenView(input: ChosenInput): MessageView {
+  const { addedChannelIds, leftNames, failedNames = [] } = input;
+  const half = MAX_TEXT / 3 - 150;
   const lines: string[] = [];
   if (addedChannelIds.length) {
     lines.push(`Joined ${fitList(addedChannelIds.map(channel), half)}.`);
@@ -65,6 +69,9 @@ export function chosenView({ addedChannelIds, leftNames }: ChosenInput): Message
     lines.push(
       `Left ${fitList(leftNames.map(mdName), half)}. I will not add you to ${those} again unless you rejoin.`,
     );
+  }
+  if (failedNames.length) {
+    lines.push(`I could not change ${fitList(failedNames.map(mdName), half)} just now.`);
   }
   return message([text(lines.join('\n') || 'Nothing changed.')]);
 }
@@ -86,6 +93,7 @@ export interface MyGamesInput {
 }
 
 const DAY = 86_400_000;
+const GONE = 'That game is not here any more.';
 
 /** Why the person is in a game, such as "Added 2 weeks ago when you played it". */
 export function howJoined(
@@ -154,14 +162,16 @@ export function myGamesView(input: MyGamesInput): MessageView {
 
 export interface LeaveAskInput {
   game: GameRef;
-  directoryChannelId: string;
+  /** Where the person can join again. Missing while there is no directory. */
+  directoryChannelId?: string | undefined;
 }
 
 export function leaveAskView({ game, directoryChannelId }: LeaveAskInput): MessageView {
   const place = game.thread ? 'thread' : 'channel';
+  const again = directoryChannelId ? `in ${channel(directoryChannelId)}` : 'with /join';
   return message([
     text(
-      `Leave **${mdName(game.name)}**? The ${place} disappears from your list and I will not add you again.\n-# You can rejoin any time in ${channel(directoryChannelId)}.`,
+      `Leave **${mdName(game.name)}**? The ${place} disappears from your list and I will not add you again.\n-# You can rejoin any time ${again}.`,
     ),
     row(button(ids.leave.yes(game.id), 'Leave', 'danger'), button(ids.leave.no(), 'Stay')),
   ]);
@@ -228,4 +238,46 @@ export function welcomeView(input: WelcomeInput): MessageView {
     userIds.slice(0, WELCOME_NAMES),
     !input.ping,
   );
+}
+
+/** What to say after trying to join, whether by a button or `/join`. */
+export function joinResultView(result: JoinResult): MessageView {
+  if ('game' in result) {
+    return joinedView({ game: result.game, result: result.result });
+  }
+  if (result.result === 'unknown_game') return message([text(GONE)]);
+  const name = `**${mdName(result.name)}**`;
+  if (result.result === 'soon') {
+    return message([text(`${name} is getting its channel. You will be in it once it exists.`)]);
+  }
+  if (result.result === 'full') {
+    return message([text(`The channel for ${name} is full, so I could not add you.`)]);
+  }
+  return message([
+    text(
+      result.problem === 'permissions'
+        ? `I am missing a permission in this server. I will add you to ${name} once it is back.`
+        : `Discord is not answering properly. I will add you to ${name} as soon as it does.`,
+    ),
+  ]);
+}
+
+/** What to say after trying to leave, whether by a button or `/leave`. */
+export function leaveResultView(result: LeaveResult): MessageView {
+  if (result.result === 'unknown_game') return message([text(GONE)]);
+  if (result.result === 'failed') {
+    return message([
+      text(
+        `You left **${mdName(result.name)}**. Discord has not let me remove you yet, and I will as soon as it does.`,
+      ),
+    ]);
+  }
+  const name = `**${mdName(result.game.name)}**`;
+  return message([
+    text(
+      result.result === 'left'
+        ? `You left ${name}. I will not add you again unless you rejoin.`
+        : `You are not in ${name}.`,
+    ),
+  ]);
 }

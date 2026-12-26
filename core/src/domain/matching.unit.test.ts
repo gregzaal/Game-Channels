@@ -40,8 +40,8 @@ const playing = (name: string, applicationId?: string) => ({ type: 0, name, appl
 const ALL = [FACTORIO, COD, MW3, BLENDER, BF6];
 
 describe('isGameActivity', () => {
-  it('takes Playing and Competing only', () => {
-    expect([0, 1, 2, 3, 4, 5].filter(isGameActivity)).toEqual([0, 5]);
+  it('takes Playing only', () => {
+    expect([0, 1, 2, 3, 4, 5].filter(isGameActivity)).toEqual([0]);
   });
 });
 
@@ -146,7 +146,7 @@ describe('resolveActivity', () => {
         {
           kind: 'name',
           gameId: 1,
-          normName: 'factorio: space age',
+          normName: 'factorio space age',
           name: 'Factorio: Space Age',
         },
       ],
@@ -276,8 +276,11 @@ describe('resolveActivity', () => {
 
 describe('looksLikeSameGame', () => {
   it.each([
-    ['Call of Duty: Modern Warfare', 'Call of Duty: Modern Warfare II', true],
-    ['Call of Duty: Modern Warfare II', 'Call of Duty: Modern Warfare III', true],
+    ['Call of Duty: Modern Warfare', 'Call of Duty: Modern Warfare II', false],
+    ['Call of Duty: Modern Warfare II', 'Call of Duty: Modern Warfare III', false],
+    ['Counter-Strike 1', 'Counter-Strike 2', false],
+    ['Call of Duty: Modern Warfare', 'Call of Duty: Modern Warfare Open Beta', true],
+    ['Red Dead Redemption', 'Red Dead Redemption Launcher', true],
     ["Baldur's Gate 3", 'Baldurs Gate 3', true],
     ['StarCraft', 'Star Craft', true],
     ['Sea of Thieves', 'Sea of Stars', true],

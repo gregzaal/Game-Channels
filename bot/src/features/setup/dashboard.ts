@@ -1,0 +1,57 @@
+import { parseGuildSettings, type GuildSettingsReader } from '@game-channels/core';
+import { UserFacingError } from '../../interactions/router.js';
+import type { MessageView } from '../../ui/components.js';
+import { dashboardView, setupStartView, type Links } from '../../ui/views/setup.js';
+import { ServerUnavailableError } from '../games/placement.js';
+import type { GamesService } from '../games/service.js';
+
+export interface DashboardDeps {
+  settings: GuildSettingsReader;
+  games: Pick<GamesService, 'status' | 'games' | 'space'>;
+  /** Names of what the server decided never gets a channel. */
+  ignored: (guildId: string) => Promise<string[]>;
+  links: Links;
+  /** See `manage/ready.ts`. */
+  managing: boolean;
+  /** True to leave out components older Discord apps can't show. */
+  plain?: () => Promise<boolean>;
+}
+
+/** What `/setup` shows now: the first steps, or the dashboard once it was switched on. */
+export async function setupHome(
+  deps: DashboardDeps,
+  guildId: string,
+  open?: 'space',
+): Promise<MessageView> {
+  const { games, links, managing } = deps;
+  const settings = parseGuildSettings((await deps.settings.ensure(guildId)).settings);
+  const options = { plain: (await deps.plain?.()) ?? false };
+  const { state, missingPermissions, creating } = await games.status(guildId);
+  if (state === 'new') return setupStartView({ settings, links, missingPermissions }, options);
+
+  const [active, ignored, space] = await Promise.all([
+    games.games(guildId),
+    deps.ignored(guildId),
+    games.space(guildId).catch((err: unknown) => {
+      if (!(err instanceof ServerUnavailableError)) throw err;
+      throw new UserFacingError('Discord has not sent me this server yet. Try again in a minute.');
+    }),
+  ]);
+  return dashboardView(
+    {
+      settings,
+      links,
+      paused: state === 'paused',
+      games: active.flatMap(({ channelId, ...game }) =>
+        channelId === null ? [] : [{ ...game, channelId }],
+      ),
+      space,
+      ignored,
+      missingPermissions,
+      creating,
+      managing,
+      ...(open ? { open } : {}),
+    },
+    options,
+  );
+}

@@ -1,0 +1,128 @@
+import type { GuildGameRow, UpdateRow, UpdateState } from '@game-channels/core';
+import type { MessageView } from '../../ui/components.js';
+import { noteView, problemView } from '../../ui/views/updates.js';
+import type { GamesContext } from './context.js';
+
+/** What a card is about. Stored, so never change one. */
+export const subjects = {
+  /** The bot lacks permissions in the whole server. */
+  permissions: 'permissions',
+  /** A game's channel: it was deleted, couldn't be made, or is hidden from the bot. */
+  game: (gameId: number) => `guild_game:${gameId}`,
+  /** No more people fit in a game's channel. */
+  full: (gameId: number) => `full:${gameId}`,
+  /** The server has no room for more channels. */
+  space: 'space',
+  /** The channel people pick games in was deleted. */
+  directory: 'directory',
+};
+
+export interface ProblemInput {
+  guildId: string;
+  subject: string;
+  text: string;
+  choices?: 'removed';
+}
+
+/** What a problem card says, from its stored payload. */
+export function problemOf({ payload }: UpdateRow): Pick<ProblemInput, 'text' | 'choices'> {
+  const { text, choices } = payload as { text?: unknown; choices?: unknown };
+  return {
+    text: typeof text === 'string' ? text : '',
+    ...(choices === 'removed' ? { choices } : {}),
+  };
+}
+
+/**
+ * Cards and notes in the updates channel. Each problem posts one card, however often it is
+ * found again, and is listed in `/setup` even when no updates channel is set.
+ *
+ * Failing to post never fails the work that wanted to say something.
+ */
+export class Cards {
+  constructor(private readonly ctx: GamesContext) {}
+
+  async problem({ guildId, subject, text, choices }: ProblemInput): Promise<void> {
+    const { update } = await this.ctx.deps.updates.open({
+      guildId,
+      kind: 'problem',
+      subject,
+      payload: { text, ...(choices ? { choices } : {}) },
+    });
+    await this.post(update);
+  }
+
+  /** No more people fit. */
+  full(game: Pick<GuildGameRow, 'id' | 'guildId' | 'channelId' | 'threadId'>): Promise<void> {
+    return this.problem({
+      guildId: game.guildId,
+      subject: subjects.full(game.id),
+      text: `<#${game.channelId ?? game.threadId}> has as many people as I add to one channel. I will not add more by myself, but people can still join it.`,
+    });
+  }
+
+  /** The problem is gone. Without one open, does nothing. */
+  async solved(guildId: string, subject: string): Promise<void> {
+    const card = await this.ctx.deps.updates.findOpen(guildId, 'problem', subject);
+    if (card) await this.close(card, 'accepted', null, 'This is sorted out now.');
+  }
+
+  async close(
+    card: UpdateRow,
+    state: Exclude<UpdateState, 'open'>,
+    byUserId: string | null,
+    text: string,
+  ): Promise<void> {
+    await this.ctx.deps.updates.resolve(card.id, state, byUserId);
+    const { channelId, messageId } = card;
+    if (!channelId || !messageId) return;
+    await this.quietly(card.guildId, () =>
+      this.ctx.deps.discord.editMessage(card.guildId, channelId, messageId, noteView({ text })),
+    );
+  }
+
+  /** Something the bot did, with nothing to answer. */
+  async note(guildId: string, view: MessageView): Promise<void> {
+    const { updatesChannelId } = await this.ctx.settings(guildId);
+    if (!updatesChannelId) return;
+    await this.quietly(guildId, () =>
+      this.ctx.deps.discord.sendMessage(guildId, updatesChannelId, view),
+    );
+  }
+
+  /** Posts open cards that never got a message, for example because no channel was set. */
+  async postMissing(guildId: string): Promise<void> {
+    for (const card of await this.ctx.deps.updates.listOpen(guildId, 'problem')) {
+      await this.post(card);
+    }
+  }
+
+  private async post(card: UpdateRow): Promise<void> {
+    if (card.messageId) return;
+    const { updatesChannelId } = await this.ctx.settings(card.guildId);
+    const problem = problemOf(card);
+    if (!updatesChannelId || !problem.text) return;
+    const view = problemView({ updateId: card.id, ...problem });
+    const sent = await this.quietly(card.guildId, () =>
+      this.ctx.deps.discord.sendMessage(card.guildId, updatesChannelId, view),
+    );
+    if (sent?.ok) {
+      await this.ctx.deps.updates.setMessage(card.id, updatesChannelId, sent.value.messageId);
+    }
+  }
+
+  private async quietly<T extends { ok: boolean }>(
+    guildId: string,
+    send: () => Promise<T>,
+  ): Promise<T | undefined> {
+    try {
+      const result = await send();
+      if (!result.ok)
+        this.ctx.deps.logger.info({ guildId }, 'could not post in the updates channel');
+      return result;
+    } catch (err) {
+      this.ctx.deps.logger.warn({ err, guildId }, 'could not post in the updates channel');
+      return undefined;
+    }
+  }
+}

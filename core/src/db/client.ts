@@ -4,6 +4,9 @@ import * as schema from './schema.js';
 
 export type Database = NodePgDatabase<typeof schema>;
 
+/** A database handle or an open transaction, for queries that can run in either. */
+export type Executor = Pick<Database, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
+
 /**
  * The connection pool behind a {@link Database}.
  *

@@ -182,6 +182,23 @@ export function setupPreviewView(input: SetupPreviewInput): MessageView {
   return message([container(ACCENT, ...children)]);
 }
 
+/** Asked before an existing channel is given to a game, because most people stop seeing it. */
+export function adoptChannelView(input: {
+  channelId: string;
+  game: { id: number; name: string };
+}): MessageView {
+  const { channelId, game } = input;
+  return message([
+    text(
+      `Use ${channel(channelId)} for **${mdName(game.name)}**? It will only be visible to the game's players, and to anyone who was given access by name. Everyone else stops seeing it, including through their roles.`,
+    ),
+    row(
+      button(ids.setup.adopt(channelId, game.id), 'Use this channel', 'primary'),
+      button(ids.setup.dismiss(), 'Cancel'),
+    ),
+  ]);
+}
+
 export function setupWorkingView({ done, total }: { done: number; total: number }): MessageView {
   return message([
     container(
@@ -220,35 +237,43 @@ export interface DashboardInput {
   /** A line about the server's plan, hosted only. */
   planLine?: string;
   open?: 'space';
+  /** Names of permissions the bot lacks. */
+  missingPermissions?: string[];
+  /** Channels being made now. */
+  creating?: number;
+  /** Whether games can be managed one by one, which needs /managegame. */
+  managing?: boolean;
+}
+
+/** Characters of text in some components. */
+function textLength(components: InContainer[]): number {
+  let length = 0;
+  const walk = (node: { content?: string; components?: unknown[] }): void => {
+    length += node.content?.length ?? 0;
+    for (const child of node.components ?? []) walk(child as typeof node);
+  };
+  for (const component of components) walk(component.toJSON() as object);
+  return length;
 }
 
 const LISTED = 15;
+/** Characters kept for the ignored apps, however long the rest is. */
+const MIN_IGNORED = 60;
 const MAX_CATEGORY_LINES = 25;
 
 export function dashboardView(input: DashboardInput, options: RenderOptions = {}): MessageView {
   const games = [...input.games].sort((a, b) => b.week - a.week || b.members - a.members);
   const { space } = input;
   const status = input.paused ? '⏸️ Paused. Existing channels stay as they are.' : '🟢 On';
-  const header = `## Game Channels\n${status}\n-# ${plural(games.length, 'channel')}.${input.planLine ? ` ${input.planLine}` : ''}`;
-
-  const listed = games
-    .slice(0, LISTED)
-    .map((g) => `- ${channel(g.channelId)} ${g.members} members, ${g.week} played this week`);
-  if (games.length > LISTED) {
-    listed.push(`-# And ${games.length - LISTED} more. Use /managegame to find any of them.`);
-  }
-  const channels: InFold[] = [text(listed.join('\n') || 'No channels yet.')];
-  if (games.length) {
-    channels.push(
-      row(
-        stringSelect(
-          ids.setup.manage(),
-          games.slice(0, OPTIONS).map((g) => ({ value: String(g.id), label: plainName(g.name) })),
-          { placeholder: 'Manage a game' },
-        ),
-      ),
-    );
-  }
+  const missing = input.missingPermissions ?? [];
+  const header = [
+    `## Game Channels\n${status}`,
+    ...(missing.length
+      ? [`⚠️ I am missing these permissions: ${missing.join(', ')}. I carry on once they are back.`]
+      : []),
+    ...(input.creating ? [`Creating ${plural(input.creating, 'channel')} now.`] : []),
+    `-# ${plural(games.length, 'channel')}.${input.planLine ? ` ${input.planLine}` : ''}`,
+  ].join('\n');
 
   const lines = space.categories
     .slice(0, MAX_CATEGORY_LINES)
@@ -262,6 +287,36 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
     '-# I split a category before it fills, give a role only to games with 90 players, and open new games as private threads once 480 channels are in use.',
   );
   const spaceText = lines.join('\n');
+  const settings = settingsLines(input.settings);
+  // Room for everything whose length varies, without the headings and a short list of
+  // ignored apps.
+  const room = MAX_TEXT - header.length - spaceText.length - textLength(settings) - 330;
+  const listGames = (count: number): string => {
+    const lines = games
+      .slice(0, count)
+      .map((g) => `- ${channel(g.channelId)} ${g.members} members, ${g.week} played this week`);
+    if (games.length > count) {
+      const find = input.managing ? ' Use /managegame to find any of them.' : '';
+      lines.push(`-# And ${games.length - count} more.${find}`);
+    }
+    return lines.join('\n');
+  };
+  let count = Math.min(LISTED, games.length);
+  while (count > 0 && listGames(count).length > room - MIN_IGNORED) count -= 1;
+  const listed = listGames(count);
+
+  const channels: InFold[] = [text(listed || 'No channels yet.')];
+  if (games.length && input.managing) {
+    channels.push(
+      row(
+        stringSelect(
+          ids.setup.manage(),
+          games.slice(0, OPTIONS).map((g) => ({ value: String(g.id), label: plainName(g.name) })),
+          { placeholder: 'Manage a game' },
+        ),
+      ),
+    );
+  }
 
   const folds: FoldItem[] = [
     {
@@ -273,17 +328,17 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
       label: 'Space',
       description: `${space.channels} of 500 channels, ${space.roles} of 250 roles`,
       expanded: input.open === 'space',
-      components: [text(spaceText), row(button(ids.setup.purge(), 'Old archives'))],
+      components: [
+        text(spaceText),
+        ...(input.managing ? [row(button(ids.setup.purge(), 'Old archives'))] : []),
+      ],
     },
   ];
-  const settings = settingsLines(input.settings);
   if (input.ignored.length) {
-    // What is left after everything else, with room for the headings and role mentions.
-    const room = MAX_TEXT - header.length - listed.join('\n').length - spaceText.length - 1100;
     folds.push({
       label: 'Ignored',
       description: `${input.ignored.length} apps that never get a channel`,
-      components: [text(fitList(input.ignored.map(mdName), Math.max(room, 200)))],
+      components: [text(fitList(input.ignored.map(mdName), room - listed.length))],
     });
   }
 

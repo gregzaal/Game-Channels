@@ -165,6 +165,8 @@ export const guildResources = pgTable(
     /** Tells categories of one kind apart. A new one gets the highest plus one. */
     ordinal: integer('ordinal').notNull().default(0),
     discordId: text('discord_id').notNull(),
+    /** Categories only: the name the bot gave it. Another one in Discord is a person's rename. */
+    name: text('name'),
     /**
      * Categories only: the first sort key it holds, or null for the one that starts at
      * the beginning. A category ends where the next one starts. When two start at the
@@ -258,7 +260,13 @@ export const guildGames = pgTable(
     state: text('state', { enum: GUILD_GAME_STATES }).notNull().default('creating'),
     accessMode: text('access_mode', { enum: ACCESS_MODES }).notNull().default('direct'),
     channelId: text('channel_id'),
+    /** The channel's name as the bot last knew it. Another name in Discord is a person's rename. */
+    channelName: text('channel_name'),
+    /** The category the bot last put it in. Another one in Discord is a person's move. */
+    parentId: text('parent_id'),
     roleId: text('role_id'),
+    /** `person` for a role an admin chose. The bot gives and takes it, and never deletes it. */
+    roleBy: text('role_by', { enum: PLACED_BY }).notNull().default('bot'),
     /** Kept after a thread game moves to a channel, because its messages stay there. */
     threadId: text('thread_id'),
     /** `person` once someone moves or renames the channel. The bot then never moves it. */
@@ -274,6 +282,8 @@ export const guildGames = pgTable(
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
+    /** An admin pressed Keep on a notice, so this archive is never deleted for its age. */
+    keepArchive: boolean('keep_archive').notNull().default(false),
   },
   (t) => [
     index('guild_games_guild_state_idx').on(t.guildId, t.state),

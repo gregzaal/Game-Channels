@@ -19,12 +19,13 @@
   "scripts": {
     "build": "tsc --build",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx ./src/db/migrate-cli.ts",
-    "backup:run": "tsx ./src/backup/cli.ts run",
-    "backup:list": "tsx ./src/backup/cli.ts list",
-    "backup:verify": "tsx ./src/backup/cli.ts verify",
-    "backup:drill": "tsx ./src/backup/cli.ts drill",
-    "backup:restore": "tsx ./src/backup/cli.ts restore"
+    "db:migrate": "tsx --env-file-if-exists=../.env ./src/db/migrate-cli.ts",
+    "catalogue": "tsx --env-file-if-exists=../.env ./src/catalogue/cli.ts",
+    "backup:run": "tsx --env-file-if-exists=../.env ./src/backup/cli.ts run",
+    "backup:list": "tsx --env-file-if-exists=../.env ./src/backup/cli.ts list",
+    "backup:verify": "tsx --env-file-if-exists=../.env ./src/backup/cli.ts verify",
+    "backup:drill": "tsx --env-file-if-exists=../.env ./src/backup/cli.ts drill",
+    "backup:restore": "tsx --env-file-if-exists=../.env ./src/backup/cli.ts restore"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1113.0",

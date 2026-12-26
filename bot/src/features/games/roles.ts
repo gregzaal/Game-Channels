@@ -1,0 +1,417 @@
+import {
+  freeRoleSlots,
+  PERMISSIONS,
+  planDemotion,
+  planPromotion,
+  planRoleBudget,
+  snowflakeTime,
+  type GuildGameRow,
+  type OperationRow,
+  type RoleBudgetGame,
+} from '@game-channels/core';
+import { z } from 'zod';
+import { noteCopy, noteView } from '../../ui/views/updates.js';
+import { mdName } from '../../ui/text.js';
+import { WRITES_PER_TURN, type AccessWriter } from './access.js';
+import { subjects, type Cards } from './cards.js';
+import type { GamesContext } from './context.js';
+import { DiscordRefusedError, type ChannelInfo, type Failure } from './discordActions.js';
+import type { OperationEngine, OperationRunner, StepResult } from './engine.js';
+import type { PermissionCheck } from './permissions.js';
+
+/** What a change to or from a role has to remember. Saved with its operation. */
+export const roleProgressSchema = z.object({
+  /** People who got the role in this operation. */
+  granted: z.array(z.string()).default([]),
+  /** Everyone up to this id was looked at for the role. */
+  holdersUpTo: z.string().default('0'),
+  holdersRecorded: z.boolean().default(false),
+  /** A role may have been created already. Look before creating one. */
+  tried: z.boolean().default(false),
+});
+export type RoleProgress = z.output<typeof roleProgressSchema>;
+
+export type RoleTurn =
+  /** Call it again in another turn, with this. */
+  | { kind: 'more'; progress: RoleProgress }
+  | { kind: 'done' }
+  /** Discord has no room for another role. The game is direct again. */
+  | { kind: 'no_role' }
+  /** The bot may not give this role to anyone, for example because it is above its own. */
+  | { kind: 'refused' }
+  /** Too many people for entries of their own. It keeps its role. */
+  | { kind: 'too_many' }
+  | { kind: 'gone' };
+
+/** Off until the reconciler knows about roles. */
+export const ROLES_READY: boolean = false;
+
+const ROLE_NAME = 100;
+const PAGE_END = 'end';
+
+/**
+ * Moves a game's people between entries of their own and a role, one step per turn. Every
+ * turn looks at what is there and plans from that, so it can stop anywhere, and people can
+ * come and go meanwhile.
+ */
+export class RoleWork {
+  constructor(
+    private readonly ctx: GamesContext,
+    private readonly access: AccessWriter,
+    private readonly cards: Cards,
+  ) {}
+
+  private async look(game: GuildGameRow): Promise<ChannelInfo | null> {
+    if (!game.channelId) return null;
+    const fresh = await this.ctx.deps.discord.getChannel(game.guildId, game.channelId);
+    if (fresh.ok && !fresh.value.hidden) return fresh.value;
+    const failure: Failure = fresh.ok ? { kind: 'forbidden' } : fresh.failure;
+    if (failure.kind === 'missing') return null;
+    throw new DiscordRefusedError(failure);
+  }
+
+  /** @param save keeps progress in the middle of a turn */
+  async promote(
+    game: GuildGameRow,
+    progress: RoleProgress,
+    save: (progress: RoleProgress) => Promise<void>,
+  ): Promise<RoleTurn> {
+    const { discord, games, memberships } = this.ctx.deps;
+    const { guildId, roleId } = game;
+    const channel = await this.look(game);
+    if (!channel) return { kind: 'gone' };
+    const rows = (await memberships.ofGame(game.id)).filter(
+      (r) => r.state === 'joining' || r.state === 'joined',
+    );
+    // Someone who left and came back since may be waiting for the role again.
+    const waiting = new Set(rows.filter((r) => r.state === 'joining').map((r) => r.userId));
+    const steps = planPromotion({
+      mode: game.accessMode,
+      roleId,
+      roleOnChannel: isOn(channel, roleId),
+      members: rows.map((r) => r.userId),
+      granted: new Set(progress.granted.filter((id) => !waiting.has(id))),
+      refused: new Set(),
+      ownEntries: this.access.ownEntries(channel.overwrites),
+    });
+    const [step] = steps;
+    if (!step) return { kind: 'done' };
+    switch (step.kind) {
+      case 'set_mode':
+        await games.update(game.id, { accessMode: step.mode });
+        return step.mode === 'role' ? { kind: 'done' } : { kind: 'more', progress };
+      case 'create_role': {
+        const role = await this.role(game, progress, save);
+        if (!role) {
+          await games.update(game.id, { accessMode: 'direct' });
+          return { kind: 'no_role' };
+        }
+        await games.update(game.id, { roleId: role, roleBy: 'bot' });
+        return { kind: 'more', progress: { ...progress, tried: false, granted: [] } };
+      }
+      case 'edit_channel':
+        return this.edit(game, step.change, progress);
+      case 'grant_role': {
+        const granted = [...progress.granted];
+        const people = steps.flatMap((s) => (s.kind === 'grant_role' ? [s.userId] : []));
+        for (const userId of people.slice(0, WRITES_PER_TURN)) {
+          const result = await discord.grantRole(guildId, userId, roleId!, 'Plays the game');
+          if (result.ok) {
+            granted.push(userId);
+            await memberships.settle(game.id, [userId], 'joining');
+          } else if (result.failure.kind === 'unknown_member') {
+            await memberships.forget(game.id, [userId]);
+          } else if (result.failure.kind === 'missing') {
+            // Someone deleted the role meanwhile. The next turn makes another.
+            await games.update(game.id, { roleId: null });
+            return { kind: 'more', progress: { ...progress, granted: [] } };
+          } else if (result.failure.kind === 'forbidden') {
+            return { kind: 'refused' };
+          } else throw new DiscordRefusedError(result.failure);
+        }
+        return { kind: 'more', progress: { ...progress, granted: [...new Set(granted)] } };
+      }
+      default:
+        throw new Error(`Unexpected step ${step.kind}`);
+    }
+  }
+
+  private async edit(
+    game: GuildGameRow,
+    change: Parameters<AccessWriter['write']>[1],
+    progress: RoleProgress,
+  ): Promise<RoleTurn> {
+    const result = await this.access.write(game, change);
+    if (result.ok) return { kind: 'more', progress };
+    if (result.failure.kind === 'missing') return { kind: 'gone' };
+    throw new DiscordRefusedError(result.failure);
+  }
+
+  /** Finds the role an earlier try made, or makes one. Undefined when there is no room. */
+  private async role(
+    game: GuildGameRow,
+    progress: RoleProgress,
+    save: (progress: RoleProgress) => Promise<void>,
+  ): Promise<string | undefined> {
+    const { discord, games } = this.ctx.deps;
+    const { guildId } = game;
+    const name = game.name.slice(0, ROLE_NAME);
+    if (progress.tried) {
+      const list = await discord.listRoles(guildId);
+      if (!list.ok) throw new DiscordRefusedError(list.failure);
+      const taken = new Set((await games.list(guildId)).flatMap((g) => g.roleId ?? []));
+      const lost = list.value.find(
+        (r) =>
+          r.name === name &&
+          !r.managed &&
+          r.permissions === 0n &&
+          !taken.has(r.id) &&
+          snowflakeTime(r.id) >= game.createdAt,
+      );
+      if (lost) return lost.id;
+    } else {
+      await save({ ...progress, tried: true });
+    }
+    const made = await discord.createRole(guildId, name, 'For a game with many players');
+    if (made.ok) return made.value.id;
+    if (made.failure.kind === 'limit') return undefined;
+    throw new DiscordRefusedError(made.failure);
+  }
+
+  async demote(game: GuildGameRow, progress: RoleProgress): Promise<RoleTurn> {
+    const { discord, games, memberships, logger } = this.ctx.deps;
+    const { guildId, roleId } = game;
+    const channel = await this.look(game);
+    if (!channel) return { kind: 'gone' };
+    const own = this.access.ownEntries(channel.overwrites);
+    const rows = await memberships.ofGame(game.id);
+    const { limits } = await this.ctx.policy();
+    const plan = planDemotion(
+      {
+        mode: game.accessMode,
+        roleId,
+        holdersRecorded: progress.holdersRecorded,
+        roleOnChannel: isOn(channel, roleId),
+        members: rows
+          .filter((r) => r.state === 'joining' || r.state === 'joined')
+          .map((r) => r.userId),
+        ownEntries: own,
+        otherEntries: channel.overwrites.length - own.size,
+      },
+      limits,
+    );
+    if (!plan.ok) return { kind: 'too_many' };
+    const [step] = plan.steps;
+    if (!step) return { kind: 'done' };
+    switch (step.kind) {
+      case 'set_mode':
+        await games.update(game.id, { accessMode: step.mode });
+        return step.mode === 'direct' ? { kind: 'done' } : { kind: 'more', progress };
+      case 'record_role_holders': {
+        const upTo = await this.recordHolders(game, step.roleId, progress.holdersUpTo);
+        return {
+          kind: 'more',
+          progress:
+            upTo === PAGE_END
+              ? { ...progress, holdersRecorded: true }
+              : { ...progress, holdersUpTo: upTo },
+        };
+      }
+      case 'edit_channel':
+        return this.edit(game, step.change, progress);
+      case 'delete_role': {
+        if (game.roleBy === 'bot') {
+          const result = await discord.deleteRole(guildId, step.roleId, 'No longer needed');
+          if (!result.ok && result.failure.kind !== 'forbidden') {
+            throw new DiscordRefusedError(result.failure);
+          }
+          if (!result.ok) logger.info({ guildId, gameId: game.id }, 'left a role to an admin');
+        }
+        await games.update(game.id, { roleId: null, roleBy: 'bot' });
+        return { kind: 'more', progress };
+      }
+      default:
+        throw new Error(`Unexpected step ${step.kind}`);
+    }
+  }
+
+  /**
+   * Records people who have the role and no row, one page of the server's members per turn.
+   * An admin gave it to them by hand. Returns where to go on.
+   */
+  async recordHolders(game: GuildGameRow, roleId: string, after: string): Promise<string> {
+    const { discord, memberships } = this.ctx.deps;
+    const page = await discord.listMembers(game.guildId, after);
+    if (!page.ok) throw new DiscordRefusedError(page.failure);
+    const holders = page.value.filter((m) => !m.bot && m.roles.includes(roleId));
+    await memberships.addNew(
+      game.guildId,
+      game.id,
+      holders.map((m) => m.userId),
+      'found',
+    );
+    return page.value.at(-1)?.userId ?? PAGE_END;
+  }
+
+  /** Says that a game can't use its role any more, and why. */
+  async explain(game: GuildGameRow, why: 'deleted' | 'above'): Promise<void> {
+    const text =
+      why === 'deleted'
+        ? `The role for ${place(game)} was deleted. Everyone who was in the game is being added to its channel directly instead.`
+        : `The role for ${place(game)} is above mine, so I can not give it to anyone. I add people to the channel directly instead. You can delete the role.`;
+    await this.cards.note(game.guildId, noteView({ text, manageGameId: game.id }));
+  }
+}
+
+const place = (game: GuildGameRow): string =>
+  game.channelId ? `<#${game.channelId}>` : `**${mdName(game.name)}**`;
+
+const isOn = (channel: ChannelInfo, roleId: string | null): boolean =>
+  roleId !== null &&
+  channel.overwrites.some((o) => o.id === roleId && (o.allow & PERMISSIONS.viewChannel) !== 0n);
+
+const payloadSchema = z.object({
+  reason: z.string().default(''),
+  progress: roleProgressSchema.default({}),
+});
+
+/** The operations `promote` and `demote`. The step says which way it is going now. */
+export class ChangeAccess implements OperationRunner {
+  constructor(
+    private readonly d: {
+      ctx: GamesContext;
+      roles: RoleWork;
+      cards: Cards;
+      permissions: PermissionCheck;
+      onGone: (game: GuildGameRow) => Promise<void>;
+    },
+  ) {}
+
+  async run(op: OperationRow): Promise<StepResult> {
+    const { ctx, roles, cards, permissions } = this.d;
+    const { games, operations } = ctx.deps;
+    const game = op.guildGameId === null ? undefined : await games.get(op.guildId, op.guildGameId);
+    if (!game || (game.state !== 'active' && game.state !== 'archived')) {
+      return { kind: 'cancelled', reason: `the game is ${game?.state ?? 'gone'}` };
+    }
+    const hold = await permissions.hold(op.guildId);
+    if (hold) return hold;
+    const { reason, progress } = payloadSchema.parse(op.payload);
+    const up = op.step === 'promote';
+    const turn = up
+      ? await roles.promote(game, progress, (p) =>
+          operations.savePayload(op.id, { reason, progress: p }),
+        )
+      : await roles.demote(game, progress);
+    const next = (step: string, p: RoleProgress): StepResult => ({
+      kind: 'next',
+      step,
+      payload: { reason, progress: p },
+    });
+    switch (turn.kind) {
+      case 'more':
+        return next(op.step, turn.progress);
+      case 'refused': {
+        await games.update(game.id, { accessMode: 'demoting' });
+        await roles.explain(game, 'above');
+        return next('demote', roleProgressSchema.parse({}));
+      }
+      case 'gone':
+        await this.d.onGone(game);
+        return { kind: 'cancelled', reason: 'the channel was deleted' };
+      case 'no_role':
+      case 'too_many':
+        return { kind: 'cancelled', reason: turn.kind };
+      case 'done':
+        if (up && game.channelId) {
+          await cards.solved(op.guildId, subjects.full(game.id));
+          const members = (await ctx.deps.memberships.counts(op.guildId)).get(game.id) ?? 0;
+          const text = noteCopy.gotRole(game.channelId, members);
+          await cards.note(op.guildId, noteView({ text, manageGameId: game.id }));
+        }
+        ctx.changed(op.guildId);
+        return { kind: 'done' };
+    }
+  }
+
+  /** The game works in either half-way mode. The next pass takes it up again. */
+  async onFailed(op: OperationRow, reason: string): Promise<void> {
+    this.d.ctx.deps.logger.error(
+      { guildId: op.guildId, gameId: op.guildGameId, reason },
+      'could not change how people get into a game',
+    );
+  }
+}
+
+/** Decides which games have a role, within what the server can spare. */
+export class RoleBudget {
+  constructor(
+    private readonly ctx: GamesContext,
+    private readonly engine: OperationEngine,
+    private readonly access: AccessWriter,
+  ) {}
+
+  private async games(guildId: string): Promise<RoleBudgetGame[]> {
+    const { games, memberships } = this.ctx.deps;
+    const members = await memberships.counts(guildId);
+    return (await games.list(guildId, ['creating', 'active']))
+      .filter((g) => g.channelId !== null && g.roleBy === 'bot')
+      .map((g) => ({
+        guildGameId: g.id,
+        mode: g.accessMode,
+        hasRole: g.roleId !== null,
+        members: members.get(g.id) ?? 0,
+        otherEntries: this.access.otherEntries(g),
+      }));
+  }
+
+  /** Roles the bot may still make here. */
+  async slots(guildId: string): Promise<number> {
+    const { hold, limits } = await this.ctx.policy();
+    const roles = this.ctx.deps.discord.cachedRoleIds(guildId);
+    if (!ROLES_READY || hold || !roles) return 0;
+    return freeRoleSlots(roles.size, await this.games(guildId), limits);
+  }
+
+  /** After people joined. Costs nothing while the game is small. */
+  async afterJoin(game: GuildGameRow): Promise<void> {
+    const { limits } = await this.ctx.policy();
+    if (game.accessMode !== 'direct' || !game.channelId) return;
+    if (this.access.entries(game) >= limits.rolePromoteAt) await this.consider(game.guildId);
+  }
+
+  /** Starts the next change, if one is due. Another follows when it is done. */
+  async consider(guildId: string): Promise<void> {
+    const { discord, operations } = this.ctx.deps;
+    const { hold, paused, limits } = await this.ctx.policy();
+    const roles = discord.cachedRoleIds(guildId);
+    if (hold || paused || !roles) return;
+    const running = await operations.running(guildId);
+    if (running.some((o) => o.kind === 'promote' || o.kind === 'demote')) return;
+    const { next } = planRoleBudget(await this.games(guildId), roles.size, limits);
+    if (!next) return;
+    await this.start(guildId, next.guildGameId, next.kind, next.reason);
+  }
+
+  async start(
+    guildId: string,
+    gameId: number,
+    kind: 'promote' | 'demote',
+    reason: string,
+  ): Promise<void> {
+    const now = this.ctx.now();
+    await this.ctx.deps.operations.add([
+      {
+        guildId,
+        guildGameId: gameId,
+        kind,
+        step: kind,
+        payload: { reason },
+        idempotencyKey: `${kind}:${gameId}:${now.toISOString()}`,
+        createdAt: now,
+      },
+    ]);
+    this.ctx.deps.logger.info({ guildId, gameId, kind, reason }, 'changing how people get in');
+    this.engine.wake(guildId);
+  }
+}

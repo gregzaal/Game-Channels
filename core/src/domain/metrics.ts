@@ -128,8 +128,18 @@ export const METRICS = {
   PLAY_SIGHTINGS: 'play.sightings',
   /** Most people seen playing at once, per instance. */
   PLAYING_PEAK: 'play.playing_peak',
+  /** Rows written to `play_activity`: one person, one game, one day. */
+  ACTIVITY_WRITES: 'activity.writes',
+  /** Slowest write of a batch of activity, in milliseconds. */
+  ACTIVITY_FLUSH_PEAK_MS: 'activity.flush_peak_ms',
+  /** Members asked for over the gateway, because their roles or bot flag weren't known. */
+  MEMBERS_LOOKED_UP: 'members.looked_up',
+  /** Games and apps in the catalogue, sampled hourly. */
+  CATALOGUE_SIZE: 'catalogue.size',
   /** Directory messages edited. */
   DIRECTORY_EDITS: 'directory.edits',
+  /** Longer pieces of work that ended, such as making a channel. */
+  OPERATIONS_ENDED: 'operations.ended',
   /** Discord REST responses of 401, 403 or 429. */
   INVALID_REQUESTS: 'rest.invalid_requests',
   /** Guilds this fleet's bot is actually in (`guild_fleet_presence`). */
@@ -249,11 +259,41 @@ const DEFINITIONS: Record<MetricName, MetricDefinition> = {
     dimension: 'instance id',
     describe: 'Most people seen playing at once, per instance.',
   },
+  [METRICS.ACTIVITY_WRITES]: {
+    kind: 'counter',
+    scope: 'fleet',
+    dimension: null,
+    describe: 'Activity rows written: one person, one game, one day.',
+  },
+  [METRICS.ACTIVITY_FLUSH_PEAK_MS]: {
+    kind: 'peak',
+    scope: 'fleet',
+    dimension: 'instance id',
+    describe: 'Slowest write of a batch of activity in the bucket, in milliseconds.',
+  },
+  [METRICS.MEMBERS_LOOKED_UP]: {
+    kind: 'counter',
+    scope: 'fleet',
+    dimension: null,
+    describe: "Members asked for over the gateway, because their roles or bot flag weren't known.",
+  },
+  [METRICS.CATALOGUE_SIZE]: {
+    kind: 'gauge',
+    scope: 'shared',
+    dimension: null,
+    describe: 'Games and apps in the catalogue.',
+  },
   [METRICS.DIRECTORY_EDITS]: {
     kind: 'counter',
     scope: 'fleet',
     dimension: null,
     describe: 'Directory messages edited.',
+  },
+  [METRICS.OPERATIONS_ENDED]: {
+    kind: 'counter',
+    scope: 'fleet',
+    dimension: 'kind and outcome',
+    describe: 'Longer pieces of work that ended, such as making a channel.',
   },
   [METRICS.INVALID_REQUESTS]: {
     kind: 'counter',

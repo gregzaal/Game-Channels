@@ -12,7 +12,8 @@ export const RUNTIME_FLAGS = {
   SWEEP_DISABLED: 'sweep.disabled',
   /**
    * Hold: people are added and removed, channels are created and commands answer,
-   * but nothing is converted to or from a role, archived, removed, split or deleted.
+   * but nothing is converted to or from a role, archived, removed, split, deleted or
+   * moved from a thread. Such work that a person asks for waits until it is over.
    */
   HOLD: 'lifecycle.hold',
   /** Stops removing unused channels, one of the two paths that can delete. */
@@ -47,6 +48,8 @@ export const RUNTIME_FLAGS = {
   CHANNELS_BELOW: 'limits.channels_below',
   /** Automatic creations per server per day. */
   AUTO_CREATES_PER_DAY: 'limits.auto_creates_per_day',
+  /** Channels in one of the bot's categories before it splits. Lower it to test a split. */
+  CATEGORY_SIZE: 'limits.category_size',
 
   // -- Backups ----------------------------------
   /** Kill-switch for scheduled backups. Sibling of `sweep.disabled`. */
@@ -96,6 +99,7 @@ export const LIMIT_FLAG_DEFAULTS = {
   threadsFrom: 480,
   channelsBelow: 475,
   autoCreatesPerDay: 10,
+  categorySize: 50,
 } as const;
 
 export type RuntimeFlagKey = (typeof RUNTIME_FLAGS)[keyof typeof RUNTIME_FLAGS];

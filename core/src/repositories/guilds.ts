@@ -463,6 +463,17 @@ export class GuildRepository {
   }
 
   /**
+   * Marks something that must happen at most once per server. True for the first caller
+   * only, so claim before doing it.
+   */
+  async claimOnce(guildId: string, key: string, at = new Date()): Promise<boolean> {
+    const result = await this.db.execute(sql`
+      UPDATE guilds SET metadata = metadata || jsonb_build_object(${key}::text, ${at.toISOString()}::text)
+       WHERE guild_id = ${guildId} AND NOT jsonb_exists(metadata, ${key})`);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  /**
    * Records the server's member count, for the member-reach metric and as a sizing
    * hint. Writes nothing when the count hasn't changed.
    */

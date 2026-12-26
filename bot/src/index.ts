@@ -1,5 +1,6 @@
 import v8 from 'node:v8';
 import {
+  ActivityRepository,
   AlertRepository,
   ConfigError,
   createDatabase,
@@ -23,14 +24,11 @@ import {
   type Logger,
 } from '@game-channels/core';
 import { DefaultRestOptions, Events, REST } from 'discord.js';
-import { pingFeature } from './features/ping/index.js';
+import { createApp } from './app.js';
+import { Housekeeping } from './features/detection/index.js';
 import { buildGatewayClient } from './gateway/client.js';
 import { createGatewayHealth } from './gateway/gatewayHealth.js';
 import { fetchGatewayLimits } from './gateway/gatewayLimits.js';
-import { registerGuildLifecycle } from './gateway/guildLifecycle.js';
-import { PresenceReader } from './gateway/presence.js';
-import { registerCommands } from './interactions/registerCommands.js';
-import { InteractionRouter } from './interactions/router.js';
 import { categorizeError } from './ops/describeError.js';
 import {
   AdminChannelReporter,
@@ -220,59 +218,39 @@ async function main(): Promise<void> {
   await notifier.connect();
   const settingsCache = new SettingsCache(guildsRepo, notifier);
   await settingsCache.start();
-
-  const presence = new PresenceReader({
-    onPresenceEvent: () => late.metrics?.increment(METRICS.PRESENCE_EVENTS),
-    onListenerError: (err) => logger.error({ err }, 'a presence listener failed'),
-  });
-  presence.onChange(({ source, started }) => {
-    // A sync repeats what may have been counted before the reconnect.
-    if (source === 'update' && started.length > 0) {
-      late.metrics?.increment(METRICS.PLAY_SIGHTINGS, '', started.length);
-    }
-  });
-
-  const router = new InteractionRouter({
+  const app = await createApp({
+    client,
+    db,
     dispatcher,
+    settingsCache,
+    notifier,
+    flags,
+    guilds: guildsRepo,
+    fleetPresence: presenceRepo,
+    config,
+    gatewayPingMs,
+    leasesProven: () => leaseManager.leasesProven(),
+    holdsEveryShard: () =>
+      leaseManager.ownedShards.length >= config.totalShards && leaseManager.leasesProven(),
+    registersCommands: () => leaseManager.ownedShards.includes(0),
+    count: (metric, key, by) => late.metrics?.increment(metric, key, by),
+    peak: (metric, value) => late.metrics?.observePeak(metric, value, config.instanceId),
+    report,
     logger,
-    isAllowed: async (guildId) => (await settingsCache.ensure(guildId)).authStatus !== 'blocked',
-    onCommand: (name, locale) => {
-      late.metrics?.increment(METRICS.COMMANDS_INVOKED, name);
-      late.metrics?.increment(METRICS.COMMANDS_LOCALE, locale);
-    },
   });
-  router.register(pingFeature({ gatewayPingMs }));
-
-  // All of these before login: the first servers arrive while it is still in progress.
-  const disposers = [
-    router.attach(client),
-    registerGuildLifecycle({
-      client,
-      guilds: guildsRepo,
-      presence: presenceRepo,
-      logger,
-      holdsEveryShard: () =>
-        leaseManager.ownedShards.length >= config.totalShards && leaseManager.leasesProven(),
-    }),
-    presence.attach(client),
-  ];
-
-  client.once(Events.ClientReady, () => {
-    logger.info({ shards: leaseManager.ownedShards }, 'gateway ready');
-    // Here rather than at boot, because Discord may be down then. Only one instance
-    // registers, or an old one restarting mid-deploy could undo a new one.
-    if (!leaseManager.ownedShards.includes(0)) return;
-    registerCommands({
-      rest: client.rest,
-      clientId: config.clientId,
-      commands: router.definitions,
-      testGuildId: config.testGuildId,
-      logger,
-    }).catch((err: unknown) => {
-      logger.error({ err }, 'command registration failed');
-      report('commands.register', 'Registering the commands failed', { error: err });
-    });
+  const housekeeping = new Housekeeping({
+    runs: new JobRunRepository(db),
+    activity: new ActivityRepository(db),
+    catalogue: app.catalogueRepo,
+    instanceId: config.instanceId,
+    logger,
   });
+  housekeeping.start();
+  const disposers = [...app.disposers, () => housekeeping.stop()];
+
+  client.once(Events.ClientReady, () =>
+    logger.info({ shards: leaseManager.ownedShards }, 'gateway ready'),
+  );
   client.on(Events.Error, (err) => {
     logger.error({ err }, 'gateway error');
     report('gateway.error', 'Gateway error', { error: err });
@@ -317,7 +295,11 @@ async function main(): Promise<void> {
     instanceId: config.instanceId,
     logger: logger.child({ component: 'metrics' }),
     sample: () => {
-      late.metrics?.observePeak(METRICS.PLAYING_PEAK, presence.stats.playing, config.instanceId);
+      late.metrics?.observePeak(
+        METRICS.PLAYING_PEAK,
+        app.presence.stats.playing,
+        config.instanceId,
+      );
       return { queueDepth: dispatcher.totalDepth(), trippedCircuits: dispatcher.trippedCount() };
     },
     readGatewayPing: gatewayPingMs,
@@ -411,7 +393,7 @@ async function main(): Promise<void> {
         metrics: metricsCollector.stats,
         alerts: alertScheduler.stats,
         gatewaySupervisor: gatewaySupervisor.stats,
-        presence: { ...presence.stats },
+        ...app.diagnostics(),
         invalidRequests: { ...invalidRequests.stats },
         backgroundRequests: { ...backgroundGate.stats },
       };

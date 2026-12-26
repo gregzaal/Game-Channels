@@ -4,6 +4,9 @@ import type { Logger } from '../logger.js';
 /** Postgres channel used to broadcast guild settings-cache invalidations. */
 export const SETTINGS_INVALIDATE_CHANNEL = 'gc_settings_invalidate';
 
+/** Sent when a person or a release edits the catalogue of games. The payload is empty. */
+export const CATALOGUE_CHANGED_CHANNEL = 'gc_catalogue_changed';
+
 export type NotifyListener = (payload: string) => void;
 
 /**

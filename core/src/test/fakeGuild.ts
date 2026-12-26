@@ -25,12 +25,39 @@ export interface FakeChannel {
   overwrites: Map<string, Overwrite>;
   /** Messages by people. Losing one is the thing that must never happen. */
   humanMessages: number;
+  position: number;
+  messages: FakeMessage[];
+  /** Discord keeps this when the message is deleted. */
+  lastMessageId: string | null;
+}
+
+export interface FakeMessage {
+  id: string;
+  authorId: string;
+  body: unknown;
 }
 
 export interface FakeThread {
   id: string;
+  name: string;
+  parentId: string | null;
+  ownerId: string;
   members: Set<string>;
   archived: boolean;
+  locked: boolean;
+  isPrivate: boolean;
+  humanMessages: number;
+  messages: FakeMessage[];
+  lastMessageId: string | null;
+  /** Everyone added or removed, in order. Each is a line that can't be deleted. */
+  lines: string[];
+}
+
+export interface FakeRole {
+  name: string;
+  position: number;
+  managed: boolean;
+  permissions: bigint;
 }
 
 const VIEW = PERMISSIONS.viewChannel;
@@ -43,27 +70,43 @@ const VIEW = PERMISSIONS.viewChannel;
  * marked "measured" was seen in real Discord on 2026-12-26; the rest is from its docs.
  */
 export class FakeGuild {
-  readonly guildId = '1';
-  readonly botId = '2';
   botPermissions: bigint;
   /** Everyone in the server. */
-  readonly people = new Set<string>([this.botId]);
+  readonly people: Set<string>;
   /** Role id to holders. `@everyone` counts as a role and has no list. */
-  readonly roles = new Map<string, Set<string>>([[this.guildId, new Set()]]);
+  readonly roles: Map<string, Set<string>>;
+  readonly roleInfo = new Map<string, FakeRole>();
+  /** Where the bot's own highest role is. */
+  botRolePosition = 1000;
   readonly channels = new Map<string, FakeChannel>();
   readonly threads = new Map<string, FakeThread>();
   maxActiveThreads = 1000;
   requests = 0;
   /** Called after every request that changed something, with the channels it could affect. */
   onChange: (channelIds: string[]) => void = () => {};
+  onDelete: (channelId: string) => void = () => {};
+  /** Called when a role is gone or someone gained or lost one. */
+  onRole: (roleId: string, userId?: string) => void = () => {};
+  onThread: (threadId: string) => void = () => {};
+  /** Channels whose messages by people may be lost, because someone decided so. */
+  readonly doomed = new Set<string>();
   private nextId = 1000;
 
-  constructor(botPermissions: bigint) {
+  constructor(
+    botPermissions: bigint,
+    readonly guildId = '1',
+    readonly botId = '2',
+    /** Give it a clock to get ids that hold the time, as Discord's do. */
+    private readonly now?: () => number,
+  ) {
     this.botPermissions = botPermissions;
+    this.people = new Set([botId]);
+    this.roles = new Map([[guildId, new Set()]]);
   }
 
   private id(): string {
-    return String(this.nextId++);
+    const n = this.nextId++;
+    return this.now ? String((BigInt(this.now() - 1_420_070_400_000) << 22n) + BigInt(n)) : `${n}`;
   }
 
   /** Something a person does by hand. Free, and held to the same ceilings. */
@@ -78,36 +121,53 @@ export class FakeGuild {
 
   // -- Roles ---------------------------------------------------------------
 
-  createRole(): string {
+  createRole(name = 'role', info: Partial<FakeRole> = {}): string {
     this.requests++;
     if (this.roles.size >= DISCORD_LIMITS.roles) throw new DiscordRefusal(30005, 'max roles');
     const id = this.id();
     this.roles.set(id, new Set());
+    this.roleInfo.set(id, { name, position: 1, managed: false, permissions: 0n, ...info });
     return id;
+  }
+
+  private checkRole(roleId: string): void {
+    const role = this.roleInfo.get(roleId);
+    if (role && (role.managed || role.position >= this.botRolePosition)) {
+      throw new DiscordRefusal(50013, 'missing permissions');
+    }
   }
 
   grantRole(userId: string, roleId: string): void {
     this.requests++;
     if (!this.people.has(userId)) throw new DiscordRefusal(10007, 'unknown member');
+    this.holders(roleId);
+    this.checkRole(roleId);
     this.holders(roleId).add(userId);
     this.changedRole(roleId);
+    this.onRole(roleId, userId);
   }
 
   revokeRole(userId: string, roleId: string): void {
     this.requests++;
     if (!this.people.has(userId)) throw new DiscordRefusal(10007, 'unknown member');
+    this.holders(roleId);
+    this.checkRole(roleId);
     this.holders(roleId).delete(userId);
     this.changedRole(roleId);
+    this.onRole(roleId, userId);
   }
 
   deleteRole(roleId: string): void {
     this.requests++;
     this.holders(roleId);
+    this.checkRole(roleId);
     const affected = this.channelsOf(roleId);
     this.roles.delete(roleId);
+    this.roleInfo.delete(roleId);
     // Discord also drops the role's overwrites.
     for (const id of affected) this.channels.get(id)!.overwrites.delete(roleId);
     this.onChange(affected);
+    this.onRole(roleId);
   }
 
   holders(roleId: string): Set<string> {
@@ -138,6 +198,9 @@ export class FakeGuild {
       parentId,
       overwrites,
       humanMessages: 0,
+      position: this.channels.size,
+      messages: [],
+      lastMessageId: null,
     };
     this.channels.set(channel.id, channel);
     this.onChange([channel.id]);
@@ -161,11 +224,51 @@ export class FakeGuild {
 
   deleteChannel(id: string): void {
     this.requests++;
-    const channel = this.channel(id);
-    if (channel.humanMessages > 0) throw new Error(`deleting messages of people in ${id}`);
+    const thread = this.threads.get(id);
+    const inIt = [...this.threads.values()].filter((t) => t.parentId === id);
+    const lost = [thread ?? this.channel(id), ...inIt];
+    if (!this.doomed.has(id) && lost.some((c) => c.humanMessages > 0)) {
+      throw new Error(`deleting messages of people in ${id}`);
+    }
+    for (const t of thread ? [thread] : inIt) {
+      this.threads.delete(t.id);
+      this.onThread(t.id);
+    }
+    if (thread) return;
     this.channels.delete(id);
+    this.onDelete(id);
     // Its channels stay, outside any category.
     for (const c of this.channels.values()) if (c.parentId === id) c.parentId = null;
+  }
+
+  setPositions(positions: readonly { id: string; position: number }[]): void {
+    this.requests++;
+    for (const { id, position } of positions) this.channel(id).position = position;
+  }
+
+  sendMessage(channelId: string, body: unknown): string {
+    this.requests++;
+    return this.post(channelId, this.botId, body);
+  }
+
+  /** A person writes something. It counts as theirs even after it is deleted. */
+  writes(channelId: string, userId: string): string {
+    const place = this.threads.get(channelId) ?? this.channel(channelId);
+    place.humanMessages++;
+    return this.post(channelId, userId, 'hello');
+  }
+
+  private post(channelId: string, authorId: string, body: unknown): string {
+    const place = this.threads.get(channelId) ?? this.channel(channelId);
+    if ('archived' in place) {
+      if (place.locked && authorId !== this.botId) throw new DiscordRefusal(50083, 'archived');
+      // Writing in an archived thread opens it.
+      place.archived = false;
+    }
+    const id = this.id();
+    place.messages.unshift({ id, authorId, body });
+    place.lastMessageId = id;
+    return id;
   }
 
   putOverwrite(channelId: string, overwrite: Overwrite): void {
@@ -216,23 +319,76 @@ export class FakeGuild {
 
   // -- Threads -------------------------------------------------------------
 
-  createThread(): FakeThread {
+  createThread(input: { parentId?: string; name?: string; ownerId?: string } = {}): FakeThread {
     this.requests++;
+    const { parentId = null, name = 'thread', ownerId = this.botId } = input;
+    if (parentId !== null) {
+      this.channel(parentId);
+      // Measured: the directory denies this to everyone, so the bot needs its own entry.
+      const { overwrites } = this.channel(parentId);
+      const bit = PERMISSIONS.createPrivateThreads;
+      const own = overwrites.get(this.botId)?.allow ?? 0n;
+      const denied = overwrites.get(this.guildId)?.deny ?? 0n;
+      if (ownerId === this.botId && (denied & bit) !== 0n && (own & bit) === 0n) {
+        throw new DiscordRefusal(50013, 'missing permissions');
+      }
+    }
     const active = [...this.threads.values()].filter((t) => !t.archived).length;
     if (active >= this.maxActiveThreads) throw new DiscordRefusal(160006, 'max active threads');
-    const thread = { id: this.id(), members: new Set<string>(), archived: false };
+    const thread: FakeThread = {
+      id: this.id(),
+      name,
+      parentId,
+      ownerId,
+      members: new Set(),
+      archived: false,
+      locked: false,
+      isPrivate: true,
+      humanMessages: 0,
+      messages: [],
+      lastMessageId: null,
+      lines: [],
+    };
     this.threads.set(thread.id, thread);
     return thread;
   }
 
+  thread(id: string): FakeThread {
+    const thread = this.threads.get(id);
+    if (!thread) throw new DiscordRefusal(10003, 'unknown channel');
+    return thread;
+  }
+
+  /** Measured: an archived thread takes no other change until it is opened. */
+  editThread(id: string, edit: { archived?: boolean; locked?: boolean; name?: string }): void {
+    this.requests++;
+    const thread = this.thread(id);
+    if (thread.archived && edit.archived !== false) throw new DiscordRefusal(50083, 'archived');
+    Object.assign(thread, edit);
+  }
+
   addToThread(threadId: string, userId: string): void {
     this.requests++;
-    const thread = this.threads.get(threadId);
-    if (!thread) throw new DiscordRefusal(10003, 'unknown channel');
-    if (!thread.members.has(userId) && thread.members.size >= DISCORD_LIMITS.threadMembers) {
+    const thread = this.thread(threadId);
+    if (this.people.size > 1 && !this.people.has(userId)) {
+      throw new DiscordRefusal(10013, 'unknown user');
+    }
+    // Measured: no second line for someone who is in it, and an archived thread takes people.
+    if (thread.members.has(userId)) return;
+    if (thread.members.size >= DISCORD_LIMITS.threadMembers) {
       throw new DiscordRefusal(30033, 'max thread members');
     }
     thread.members.add(userId);
+    thread.lines.push(`+${userId}`);
+    this.onThread(threadId);
+  }
+
+  removeFromThread(threadId: string, userId: string): void {
+    this.requests++;
+    const thread = this.thread(threadId);
+    if (!thread.members.delete(userId)) return;
+    thread.lines.push(`-${userId}`);
+    this.onThread(threadId);
   }
 
   // -- Who sees what -------------------------------------------------------

@@ -105,6 +105,16 @@ export class Responder {
     });
   }
 
+  /** Takes away the message a button belongs to, which must be one only the person sees. */
+  dismiss(): Promise<void> {
+    return this.queued(async () => {
+      const onMessage = this.onMessage();
+      if (!onMessage) throw new Error('There is no message to take away');
+      if (!this.acknowledged) await onMessage.deferUpdate();
+      await onMessage.deleteReply();
+    });
+  }
+
   private onMessage() {
     const i = this.interaction;
     if (i.isMessageComponent()) return i;

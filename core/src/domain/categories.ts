@@ -52,7 +52,7 @@ export interface PlacementPlan {
   newCategories: number;
 }
 
-const CAPACITY = DISCORD_LIMITS.channelsPerCategory;
+const CAPACITY: number = DISCORD_LIMITS.channelsPerCategory;
 
 /** How much less even a split may be if that makes for a shorter label. */
 const BALANCE_SLACK = 6;
@@ -104,8 +104,10 @@ export function planPlacement(input: {
   /** Every other game channel in these categories. Not the one being placed. */
   games: readonly PlacedGame[];
   sortKey: string;
+  /** Channels one category may hold. */
+  capacity?: number;
 }): PlacementPlan {
-  const { baseName, categories, games, sortKey } = input;
+  const { baseName, categories, games, sortKey, capacity = CAPACITY } = input;
   const ordinal = Math.max(-1, ...categories.map((c) => c.ordinal)) + 1;
   const target = categoryFor(categories, sortKey);
 
@@ -116,7 +118,7 @@ export function planPlacement(input: {
       newCategories: 1,
     };
   }
-  if (target.channels < CAPACITY) {
+  if (target.channels < capacity) {
     return { ordinal: target.ordinal, steps: [], newCategories: 0 };
   }
 
@@ -128,6 +130,7 @@ export function planPlacement(input: {
   const split = chooseSplit(
     [...movable.map((g) => g.sortKey), sortKey].sort(compareSortKeys),
     Math.max(0, target.channels - movable.length),
+    capacity,
   );
   // With no useful split a new category takes over the range, and the old one keeps what
   // it can't give away.
@@ -173,7 +176,7 @@ export function planPlacement(input: {
  *
  * @param fixed channels that stay in the lower part whatever happens
  */
-function chooseSplit(keys: readonly string[], fixed: number): string | null {
+function chooseSplit(keys: readonly string[], fixed: number, capacity: number): string | null {
   const cuts: { start: string; length: number; cost: number }[] = [];
   for (let lower = 1; lower < keys.length; lower++) {
     const above = [...keys[lower]!];
@@ -184,7 +187,7 @@ function chooseSplit(keys: readonly string[], fixed: number): string | null {
     let length = same + 1;
     while (above[length - 1] === ' ' && length < above.length) length++;
     const cost = Math.max(fixed + lower, keys.length - lower);
-    if (cost <= CAPACITY) cuts.push({ start: above.slice(0, length).join(''), length, cost });
+    if (cost <= capacity) cuts.push({ start: above.slice(0, length).join(''), length, cost });
   }
   const ideal = Math.min(...cuts.map((c) => c.cost));
   // Giving everything away beats every cut when the fixed channels fill most of it.
@@ -319,7 +322,56 @@ function show(letters: string): string {
   return truncate(first.toUpperCase() + rest.join(''), 30);
 }
 
-/** How many of the sorted channels in a category go before this one. */
-export function insertionIndex(sortKeys: readonly string[], sortKey: string): number {
-  return sortKeys.filter((k) => compareSortKeys(k, sortKey) <= 0).length;
+export interface PositionedChannel {
+  id: string;
+  parentId: string | null;
+  isCategory: boolean;
+  position: number;
+}
+
+/**
+ * The positions to send so that these categories stand together in order, and the games in
+ * them by name. Empty when nothing is out of place.
+ *
+ * Everything else keeps its place: other categories keep their order, and a person's channel
+ * among the games keeps its slot. Discord counts positions inside each category and orders
+ * equal ones by id.
+ *
+ * @param categoryIds the bot's categories, in the order they should have
+ * @param games only channels the bot placed
+ */
+export function planPositions(
+  channels: readonly PositionedChannel[],
+  categoryIds: readonly string[],
+  games: readonly { channelId: string; sortKey: string }[],
+): { id: string; position: number }[] {
+  const inOrder = (list: PositionedChannel[]) =>
+    list.sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  const moves = (now: PositionedChannel[], wanted: PositionedChannel[]) =>
+    wanted.every((c, i) => c === now[i])
+      ? []
+      : wanted.flatMap((c, position) => (c.position === position ? [] : [{ id: c.id, position }]));
+
+  const all = inOrder(channels.filter((c) => c.isCategory));
+  const ours = categoryIds.flatMap((id) => all.find((c) => c.id === id) ?? []);
+  const first = all.findIndex((c) => ours.includes(c));
+  const wanted = all.filter((c) => !ours.includes(c));
+  wanted.splice(Math.max(0, first), 0, ...ours);
+  const result = moves(all, wanted);
+
+  const keys = new Map(games.map((g) => [g.channelId, g.sortKey]));
+  for (const category of ours) {
+    const children = inOrder(channels.filter((c) => c.parentId === category.id));
+    const sorted = children
+      .filter((c) => keys.has(c.id))
+      .sort((a, b) => compareSortKeys(keys.get(a.id)!, keys.get(b.id)!));
+    let next = 0;
+    result.push(
+      ...moves(
+        children,
+        children.map((c) => (keys.has(c.id) ? sorted[next++]! : c)),
+      ),
+    );
+  }
+  return result;
 }

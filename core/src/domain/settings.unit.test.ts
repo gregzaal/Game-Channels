@@ -23,6 +23,7 @@ describe('parseGuildSettings', () => {
       deleteArchivedAfterDays: null,
       deleteArchivedSetAt: null,
       trackingSince: null,
+      switchedOnAt: null,
     });
     expect(DEFAULT_WELCOME_TEXT).toBe('Hey {user}! Welcome to the **{game}** channel!');
   });

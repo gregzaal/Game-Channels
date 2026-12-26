@@ -99,9 +99,19 @@ export function manageDoneView(input: { text: string; undoGameId?: number }): Me
   ]);
 }
 
+/** Slow work has only started when these are shown, so they are worded to be true then. */
 export const manageCopy = {
-  merged: (into: string, moved: number, from: string, intoName: string, archived: boolean) =>
-    `Merged into ${channel(into)}. ${plural(moved, 'member')} added there, and ${mdName(from)} now counts as ${mdName(intoName)}.${archived ? '\n-# The old channel is archived with its history.' : ''}`,
+  merging: (
+    into: string,
+    moved: number,
+    from: string,
+    intoName: string,
+    old: 'archive' | 'delete',
+  ) =>
+    `Merging **${mdName(from)}** into ${channel(into)}. ${plural(moved, 'player')} will be added there, and ${mdName(from)} now counts as ${mdName(intoName)}.\n-# ${old === 'archive' ? 'The old channel is being archived with its history.' : 'The old channel is being deleted.'}`,
+  archiving: (name: string) =>
+    `Archiving **${mdName(name)}**. It becomes read-only and moves to Archived games.`,
+  restoring: (name: string) => `Restoring **${mdName(name)}**. Its players get it back as it was.`,
   stopped: (name: string) => `I no longer manage **${mdName(name)}**. Its channel stays as it is.`,
-  deleted: (channelName: string) => `Deleted **#${mdName(channelName)}**.`,
+  deleting: (channelName: string) => `Deleting **#${mdName(channelName)}** and its messages.`,
 };

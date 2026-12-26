@@ -46,6 +46,8 @@ const settingsFields = {
   deleteArchivedSetAt: z.string().datetime().nullable(),
   /** When counting started. Null until the bot records the invite. */
   trackingSince: z.string().datetime().nullable(),
+  /** When an admin first switched the bot on. Tells a paused server from a new one. */
+  switchedOnAt: z.string().datetime().nullable(),
 };
 
 /**
@@ -74,6 +76,7 @@ export const guildSettingsSchema = z.object({
   deleteArchivedAfterDays: settingsFields.deleteArchivedAfterDays.default(null),
   deleteArchivedSetAt: settingsFields.deleteArchivedSetAt.default(null),
   trackingSince: settingsFields.trackingSince.default(null),
+  switchedOnAt: settingsFields.switchedOnAt.default(null),
 });
 
 export type GuildSettings = z.infer<typeof guildSettingsSchema>;

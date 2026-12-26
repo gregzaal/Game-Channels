@@ -1,0 +1,1 @@
+ALTER TABLE "guild_games" ADD COLUMN "channel_name" text;

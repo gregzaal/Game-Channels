@@ -6,6 +6,7 @@
   "license": "AGPL-3.0-only",
   "main": "./dist/index.js",
   "scripts": {
+    "load": "node --expose-gc --import tsx ./src/test/load.ts",
     "build": "tsc --build",
     "dev": "tsx watch --env-file-if-exists=../.env ./src/index.ts",
     "start": "node ./dist/index.js"

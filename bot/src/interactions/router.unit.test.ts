@@ -256,7 +256,7 @@ describe('InteractionRouter', () => {
 
 describe('registerCommands', () => {
   it('registers to one test server when it is set, and everywhere otherwise', async () => {
-    const put = vi.fn(async () => undefined);
+    const put = vi.fn(async () => []);
     const base = { rest: { put } as never, clientId: '1', commands: [], logger: fakeLogger() };
     await registerCommands({ ...base, testGuildId: '2' });
     await registerCommands(base);

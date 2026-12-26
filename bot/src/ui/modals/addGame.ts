@@ -15,8 +15,9 @@ import {
   type SubmittedFields,
 } from './shared.js';
 
-export function addGameModal(): ModalBuilder {
-  return modal(ids.mg.saveAdd(), 'Add a game', [
+/** `role` asks for an existing role too. */
+export function addGameModal({ role = false } = {}): ModalBuilder {
+  return modal(ids.setup.saveAdd(), 'Add a game', [
     label(
       'Game',
       textInput('name', { max: 100, placeholder: 'Hollow Knight: Silksong' }),
@@ -25,19 +26,22 @@ export function addGameModal(): ModalBuilder {
     label(
       'Use an existing channel',
       textChannelSelect('channel', { required: false, placeholder: 'Make a new one' }),
+      "It will only be visible to the game's players. I ask again before I change it.",
     ),
-    label(
-      'Use an existing role',
-      new RoleSelectMenuBuilder()
-        .setCustomId('role')
-        .setRequired(false)
-        .setMinValues(0)
-        .setPlaceholder('Make a new one'),
-    ),
+    ...(role
+      ? [
+          label(
+            'Use an existing role',
+            new RoleSelectMenuBuilder()
+              .setCustomId('role')
+              .setRequired(false)
+              .setMinValues(0)
+              .setPlaceholder('Make a new one'),
+          ),
+        ]
+      : []),
   ]);
 }
-
-export const ADD_GAME_EXISTS = 'That game already has a channel.';
 
 const schema = z.object({
   name: z

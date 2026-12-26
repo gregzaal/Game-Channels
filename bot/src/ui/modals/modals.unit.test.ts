@@ -166,6 +166,7 @@ describe('forms', () => {
 
   it('add a game round trip', () => {
     checkModal(addGameModal());
+    checkModal(addGameModal({ role: true }));
     expect(parseAddGame(fields({ name: { value: 'Hades II' }, channel: { values: [] } }))).toEqual({
       ok: true,
       value: { name: 'Hades II', channelId: null, roleId: null },
