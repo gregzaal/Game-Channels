@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { normaliseGameName } from '../src/domain/names.js';
 
 interface SeedGame {
   name: string;
@@ -58,17 +59,28 @@ describe('catalogue seed', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
-  it('never uses one name twice', () => {
-    const seen = new Map<string, string>();
+  it('never gives one name to two games', () => {
+    const owner = new Map<string, string>();
     const clashes: string[] = [];
     for (const game of seed.games) {
-      const keys = [game.name, ...(game.names ?? [])].map(key);
-      for (const k of keys) {
-        const other = seen.get(k);
-        if (other !== undefined) clashes.push(`${k}: ${other} / ${game.name}`);
-        seen.set(k, game.name);
+      for (const k of [game.name, ...(game.names ?? [])].map(key)) {
+        const other = owner.get(k);
+        if (other !== undefined && other !== game.name) clashes.push(`${k}: ${other} / ${game.name}`);
+        owner.set(k, game.name);
       }
     }
     expect(clashes).toEqual([]);
+  });
+
+  it('lists no name that the bot would already match without it', () => {
+    const names = seed.games.flatMap((game) => [game.name, ...(game.names ?? [])]);
+    const seen = new Set<string>();
+    const repeats = names.filter((name) => {
+      const k = normaliseGameName(name);
+      if (seen.has(k)) return true;
+      seen.add(k);
+      return false;
+    });
+    expect(repeats).toEqual([]);
   });
 });

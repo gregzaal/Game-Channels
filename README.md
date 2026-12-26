@@ -60,7 +60,7 @@ You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose.
 4. Add the bot to your server with this link, after replacing `YOUR_CLIENT_ID`:
 
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=361045756944
+   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=395405495376
    ```
 
 5. Start it:
@@ -78,6 +78,7 @@ The database is set up automatically on start. Backups are optional and off unti
 | View Channels, Send Messages, Read Message History | Posting messages and checking whether a channel was ever used |
 | Manage Channels | Creating, moving and archiving channels |
 | Manage Roles | Channel permissions, and roles for large games |
+| Add Reactions, Create Public Threads | Making archived channels read-only |
 | Create Private Threads, Send Messages in Threads, Manage Threads | Games past 480 channels |
 
 The bot does not need Administrator.

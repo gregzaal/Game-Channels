@@ -8,8 +8,8 @@ on:
 permissions:
   contents: read
 
-# Independent jobs run at the same time. `core` is consumed through its built
-# output, so jobs that run the code build first.
+# Independent jobs run at the same time. Tests read `core` from source, so only the
+# build job needs its output.
 jobs:
   typecheck:
     runs-on: ubuntu-latest
@@ -49,6 +49,13 @@ jobs:
       - name: Version module matches package.json
         run: node scripts/checkVersionModule.mjs
 
+  # The Dockerfile names each file the runtime needs, so build it to catch a missing one.
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build .
+
   unit:
     runs-on: ubuntu-latest
     steps:
@@ -59,7 +66,6 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
       - run: pnpm run test:unit
 
   integration:
@@ -91,5 +97,4 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run build
       - run: pnpm run test:integration
