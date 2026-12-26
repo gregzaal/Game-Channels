@@ -192,9 +192,10 @@ describe('merging games', () => {
 
   it('survives being switched off and on in the middle', async () => {
     const world = await withPlayers([7, 4], SMALL);
-    const merging = merge(world, 1, 2);
     world.flags = {};
-    await merging;
+    // Flags are kept for a few seconds.
+    await world.advance(10_000);
+    expect((await merge(world, 1, 2)).result).toBe('merged');
     await world.settings.change(GUILD, { enabled: false });
     await world.advance(HOUR);
     await world.settings.change(GUILD, { enabled: true });

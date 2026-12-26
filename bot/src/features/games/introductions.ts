@@ -6,6 +6,8 @@ import { placeOf } from './access.js';
 import type { GamesContext } from './context.js';
 
 const RETRY_MS = 10 * 60_000;
+/** People come and go often, and one edit can show all of it. */
+const GATHER_MS = 60_000;
 /** After this many failures the rest waits as well, because Discord is probably away. */
 const MAX_FAILED = 3;
 
@@ -18,11 +20,13 @@ export interface Introduction {
 export function introductionOf(
   game: Pick<GuildGameRow, 'id' | 'name' | 'accessMode'>,
   settings: Pick<GuildSettings, 'introText' | 'autoJoin' | 'trackRoleIds'>,
+  players: number,
   options: RenderOptions,
 ): Introduction {
   const view = introView(
     {
       game: { id: game.id, name: game.name, thread: game.accessMode === 'thread' },
+      players,
       text: settings.introText ?? defaultIntroText(settings),
     },
     options,
@@ -42,6 +46,7 @@ export class Introductions {
   /** Servers being updated, and whether to start over when done. */
   private readonly running = new Map<string, boolean>();
   private readonly retrying = new Set<string>();
+  private readonly gathering = new Set<string>();
   /** The servers whose turn comes in the background, one after another. */
   private line: Promise<void> = Promise.resolve();
 
@@ -51,6 +56,16 @@ export class Introductions {
   async catchUp(guildId: string): Promise<void> {
     if ((await this.outdated(guildId)).length === 0) return;
     this.line = this.ctx.track(this.line.then(() => this.update(guildId)));
+  }
+
+  /** Something changed that a message may show, such as the number of players. */
+  soon(guildId: string): void {
+    if (this.gathering.has(guildId)) return;
+    this.gathering.add(guildId);
+    this.ctx.later(GATHER_MS, () => {
+      this.gathering.delete(guildId);
+      void this.ctx.track(this.update(guildId));
+    });
   }
 
   /**
@@ -93,33 +108,36 @@ export class Introductions {
   private async outdated(guildId: string): Promise<number[]> {
     const policy = await this.ctx.policy();
     if (policy.paused || policy.hold) return [];
+    const { games, memberships } = this.ctx.deps;
     const settings = await this.ctx.settings(guildId);
-    const games = await this.ctx.deps.games.list(guildId, ['active', 'archived']);
-    return games.filter((g) => this.isOutdated(g, settings, policy)).map((g) => g.id);
+    const players = await memberships.counts(guildId);
+    return (await games.list(guildId, ['active', 'archived']))
+      .filter((g) =>
+        this.isOutdated(g, introductionOf(g, settings, players.get(g.id) ?? 0, policy)),
+      )
+      .map((g) => g.id);
   }
 
-  private isOutdated(game: GuildGameRow, settings: GuildSettings, options: RenderOptions): boolean {
+  private isOutdated(game: GuildGameRow, { hash }: Introduction): boolean {
     // Nothing in a closed thread can be edited. It is looked at again once it is open.
     if (game.accessMode === 'thread' && game.state === 'archived') return false;
-    return (
-      placeOf(game) !== null && game.introHash !== introductionOf(game, settings, options).hash
-    );
+    return placeOf(game) !== null && game.introHash !== hash;
   }
 
   private async updateOne(guildId: string, gameId: number): Promise<void> {
-    const { discord, games, logger } = this.ctx.deps;
+    const { discord, games, memberships, logger } = this.ctx.deps;
     const game = await games.get(guildId, gameId);
-    const settings = await this.ctx.settings(guildId);
     if (!game || (game.state !== 'active' && game.state !== 'archived')) return;
-    const policy = await this.ctx.policy();
-    if (!this.isOutdated(game, settings, policy)) return;
+    const settings = await this.ctx.settings(guildId);
+    const players = (await memberships.counts(guildId)).get(gameId) ?? 0;
+    const { view, hash } = introductionOf(game, settings, players, await this.ctx.policy());
+    if (!this.isOutdated(game, { view, hash })) return;
     const place = placeOf(game)!;
     if (game.accessMode === 'thread') {
       // Discord closes a thread that nobody writes in. Opening it would show it to everyone.
       const thread = await discord.getThread(guildId, place);
       if (!thread.ok || thread.value.archived) return;
     }
-    const { view, hash } = introductionOf(game, settings, policy);
     let messageId = game.introMessageId;
     if (!messageId) {
       const found = await discord.findIntroduction(guildId, place, gameId);

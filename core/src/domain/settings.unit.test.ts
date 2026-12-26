@@ -33,10 +33,12 @@ describe('parseGuildSettings', () => {
   it('promises adding in the introduction only where everyone is added', () => {
     const intro = (patch: object) => defaultIntroText(parseGuildSettings(patch));
     expect(intro({})).toBe(
-      '# {game}\nWelcome to the **{game}** channel!\n\nAnyone who plays it is added automatically. Have fun!',
+      '# {game}\nWelcome to the **{game}** channel!\n\nThere are `{num}` players here.\n\nAnyone who plays it is added automatically. Have fun!',
     );
     for (const patch of [{ autoJoin: false }, { trackRoleIds: [ROLE] }]) {
-      expect(intro(patch)).toBe('# {game}\nWelcome to the **{game}** channel!\n\nHave fun!');
+      expect(intro(patch)).toBe(
+        '# {game}\nWelcome to the **{game}** channel!\n\nThere are `{num}` players here.\n\nHave fun!',
+      );
     }
   });
 

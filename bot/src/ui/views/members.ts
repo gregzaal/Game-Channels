@@ -181,19 +181,22 @@ export function leaveAskView({ game, directoryChannelId }: LeaveAskInput): Messa
 
 export interface IntroInput {
   game: Omit<GameRef, 'channelId'>;
-  /** The server's own text or the default. `{game}` is filled in. */
+  /** How many people are in it. */
+  players: number;
+  /** The server's own text or the default. `{game}` and `{num}` are filled in. */
   text: string;
 }
 
-/** Posted once, when a game's channel or thread is created. */
+/** Posted when a game's channel or thread is created, and edited when what it says changes. */
 export function introView(
-  { game, text: template }: IntroInput,
+  { game, players, text: template }: IntroInput,
   options: RenderOptions = {},
 ): MessageView {
+  const filled = fill(template, { game: mdName(game.name), num: String(players) });
   return message([
     container(
       ACCENT,
-      text(fill(template, { game: mdName(game.name) })),
+      text(filled.replace('There are `1` players here', 'There is `1` player here')),
       row(
         button(ids.dir.mine(), 'Other games'),
         ...menu(

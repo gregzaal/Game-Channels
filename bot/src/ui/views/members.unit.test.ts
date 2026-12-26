@@ -27,15 +27,25 @@ describe('member views', () => {
       for (const result of ['joined', 'already', 'left'] as const) {
         safe(joinedView({ game: { ...game, thread }, result }));
       }
-      safe(introView({ game: { ...game, thread, name: HOSTILE }, text: '# {game}\nHi {user}' }));
+      safe(
+        introView({
+          game: { ...game, thread, name: HOSTILE },
+          players: 3,
+          text: '# {game}\nHi {user}',
+        }),
+      );
       safe(leaveAskView({ game: { ...game, thread }, directoryChannelId: snowflake(2) }));
       const text = '{game}'.repeat(166);
-      checkMessage(introView({ game: { id: 1, name: longName(1), thread }, text }));
+      checkMessage(introView({ game: { id: 1, name: longName(1), thread }, players: 9, text }));
     }
   });
 
   it('offers other games, leaving and no tracking under the introduction', () => {
-    const input = { game: { id: 1, name: 'Factorio' }, text: '# {game}\n**{game}** {x}' };
+    const input = {
+      game: { id: 1, name: 'Factorio' },
+      players: 2,
+      text: '# {game}\n**{game}** {x}',
+    };
     const json = JSON.stringify(checkMessage(introView(input)));
     const plain = JSON.stringify(checkMessage(introView(input, { plain: true })));
     const order = /"Other games".*"Leave channel".*"Don't track me"/;
@@ -46,6 +56,15 @@ describe('member views', () => {
     expect(json).toContain('# Factorio\\n**Factorio** {x}');
     expect(json).toMatch(order);
     checkMessage(notTrackedView());
+  });
+
+  it('says how many people are in a channel', () => {
+    const says = (players: number, text: string) =>
+      JSON.stringify(checkMessage(introView({ game: { id: 1, name: 'Factorio' }, players, text })));
+    const standard = 'There are `{num}` players here.';
+    expect(says(12, standard)).toContain('There are `12` players here.');
+    expect(says(1, standard)).toContain('There is `1` player here.');
+    expect(says(0, 'Players: {num}')).toContain('Players: 0');
   });
 
   it.each(COUNTS)('render my games and a choice at %i games', (n) => {

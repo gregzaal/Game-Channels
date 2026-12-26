@@ -24,7 +24,7 @@ export function introModal(settings: Input): ModalBuilder {
         max: MAX_INTRO_TEXT,
         required: false,
       }),
-      '{game} is filled in for you. Existing messages change too. Leave empty for the standard text.',
+      "{game} and {num} become the game's name and number of players. Leave empty for the standard text.",
     ),
   ]);
 }

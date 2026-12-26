@@ -148,7 +148,7 @@ describe('RestDiscordActions', () => {
     });
     const client = { rest, token: 'x', user: { id: '7' } } as unknown as Client;
     const discord = new RestDiscordActions(client);
-    const intro = introView({ game, text: '{game}' });
+    const intro = introView({ game, players: 1, text: '{game}' });
     first = [says('12', welcome), says('11', intro, '8'), says('10', intro)];
     expect(await discord.findIntroduction('1', '2', 5)).toEqual({
       ok: true,

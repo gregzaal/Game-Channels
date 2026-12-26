@@ -51,6 +51,31 @@ describe('the message at the top of every channel', () => {
     expect(bodies(world, 'factorio')[0]).not.toContain('added automatically');
   });
 
+  it('keeps the number of players current, with one edit for people who come together', async () => {
+    world = await withPlayers([4, 4]);
+    expect(bodies(world, 'factorio')[0]).toContain('There are `4` players here.');
+    const before = edits(world);
+    await world.plays([world.person(9)]);
+    await world.plays([world.person(10)]);
+    await world.advance(2 * MINUTE);
+    expect(bodies(world, 'factorio')[0]).toContain('There are `6` players here.');
+    expect(edits(world)).toBe(before + 1);
+    await world.act((g) => g.leave({ guildId: GUILD, userId: world.person(9) }, 1));
+    await world.advance(2 * MINUTE);
+    expect(bodies(world, 'factorio')[0]).toContain('There are `5` players here.');
+    expect(edits(world)).toBe(before + 2);
+    expect(bodies(world, 'rust')[0]).toContain('There are `4` players here.');
+  });
+
+  it('edits nothing for people who come and go where the text does not say how many', async () => {
+    world = await withPlayers([4]);
+    await reword(world, 'Only {game}');
+    const before = edits(world);
+    await world.plays([world.person(9)]);
+    await world.advance(2 * MINUTE);
+    expect(edits(world)).toBe(before);
+  });
+
   it('follows a new name', async () => {
     world = await withPlayers([4]);
     await world.act((g) =>

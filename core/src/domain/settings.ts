@@ -38,7 +38,7 @@ const settingsFields = {
   /** Different people who must play a game within 7 days before it gets a channel. */
   threshold: z.number().int().min(2).max(20),
   autoJoin: z.boolean(),
-  /** The message at the top of a new channel. Null means {@link defaultIntroText}. */
+  /** The message at the top of every channel. Null means {@link defaultIntroText}. */
   introText: z
     .string()
     .max(MAX_INTRO_TEXT)
@@ -97,7 +97,7 @@ export const addsEveryone = (s: Pick<GuildSettings, 'autoJoin' | 'trackRoleIds'>
 /** The built-in introduction, which only promises adding where the server does it. */
 export function defaultIntroText(s: Pick<GuildSettings, 'autoJoin' | 'trackRoleIds'>): string {
   const adding = addsEveryone(s) ? 'Anyone who plays it is added automatically. ' : '';
-  return `# {game}\nWelcome to the **{game}** channel!\n\n${adding}Have fun!`;
+  return `# {game}\nWelcome to the **{game}** channel!\n\nThere are \`{num}\` players here.\n\n${adding}Have fun!`;
 }
 
 /** Reads stored settings. Throws a `ZodError` on a corrupt value, which quarantines the guild. */

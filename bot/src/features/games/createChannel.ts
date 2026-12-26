@@ -586,7 +586,7 @@ export class CreateChannel implements OperationRunner {
   }
 
   private async intro(op: OperationRow, game: GuildGameRow, payload: Payload): Promise<StepResult> {
-    const { discord, games, operations, logger } = this.d.ctx.deps;
+    const { discord, games, memberships, operations, logger } = this.d.ctx.deps;
     const { guildId } = game;
     const place = placeOf(game);
     if (!place) return { kind: 'done' };
@@ -605,6 +605,7 @@ export class CreateChannel implements OperationRunner {
     const { view, hash } = introductionOf(
       game,
       await this.d.ctx.settings(guildId),
+      (await memberships.counts(guildId)).get(game.id) ?? 0,
       await this.d.ctx.policy(),
     );
     const sent = await discord.sendMessage(guildId, place, view);

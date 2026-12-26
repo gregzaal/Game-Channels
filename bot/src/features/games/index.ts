@@ -264,6 +264,7 @@ export class Games implements GamesService, ManageService {
       onRenamed: (guildId) => this.updateIntroductions(guildId),
     });
     this.introductions = new Introductions(ctx);
+    ctx.onChanged((guildId) => this.introductions.soon(guildId));
     const { quiet, purge, suggestions, introductions } = this;
     const daily = 'daily' as const;
     this.reconciler = new Reconciler({
