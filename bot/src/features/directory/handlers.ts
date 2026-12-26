@@ -10,6 +10,7 @@ import {
   joinResultView,
   leaveResultView,
   myGamesView,
+  notTrackedView,
 } from '../../ui/views/members.js';
 import type { GamesService, GameSummary, MyGames, Person } from '../games/service.js';
 
@@ -210,6 +211,12 @@ export function directoryFeatures(deps: HandlerDeps): Feature[] {
             : joinResultView(result);
         }),
       ),
+      stop: {
+        run: async (ctx) => {
+          await service.setAutoAdd(person(ctx), false);
+          await ctx.respond.reply(notTrackedView());
+        },
+      },
       auto: {
         run: async (ctx) => {
           const [state] = ctx.args;

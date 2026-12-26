@@ -1,4 +1,5 @@
 import {
+  addsEveryone,
   GuildPurgeRepository,
   JobRunRepository,
   ActivityRepository,
@@ -211,6 +212,8 @@ export async function createApp(deps: AppDeps) {
     store,
     discord,
     onChannelMissing: (guildId) => games.directoryMissing(guildId),
+    addsEveryone: async (guildId) =>
+      addsEveryone(parseGuildSettings((await settingsCache.ensure(guildId)).settings)),
     dispatch,
     privacyUrl: config.privacyUrl,
     plain,

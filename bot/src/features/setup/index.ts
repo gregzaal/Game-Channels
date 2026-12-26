@@ -27,6 +27,7 @@ import {
 } from '../../interactions/router.js';
 import type { MessageView } from '../../ui/components.js';
 import { ids } from '../../ui/ids.js';
+import { introModal, parseIntro } from '../../ui/modals/intro.js';
 import { membersModal, parseMembers } from '../../ui/modals/members.js';
 import { parseRules, rulesModal } from '../../ui/modals/rules.js';
 import type { Parsed, SubmittedFields } from '../../ui/modals/shared.js';
@@ -187,6 +188,7 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
           back: { run: async ({ guildId, respond }) => respond.update(await home(guildId)) },
           rules: opens(rulesModal),
           members: opens(membersModal),
+          intro: opens(introModal),
           pause: {
             run: async ({ guildId, args, respond }) => {
               await deps.games.setPaused(guildId, args[0] === 'on');
@@ -277,6 +279,7 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
         {
           'save-rules': saves(parseRules, (rules) => rules),
           'save-members': saves(parseMembers, (members) => members),
+          'save-intro': saves(parseIntro, (intro) => intro),
         },
         SETUP_RULE,
       ),

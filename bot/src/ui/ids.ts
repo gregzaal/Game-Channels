@@ -28,6 +28,8 @@ export const ids = {
     rejoin: byNumber('my', 'rejoin'),
     /** The argument is what pressing it should set. */
     auto: byState('my', 'auto'),
+    /** Opts out from a message everyone sees, so the answer is a new, private one. */
+    stop: fixed('my', 'stop'),
   },
   leave: {
     ask: byNumber('leave', 'ask'),
@@ -48,6 +50,8 @@ export const ids = {
     saveMembers: fixed('setup', 'save-members'),
     welcome: byState('setup', 'welcome'),
     customize: fixed('setup', 'customize'),
+    intro: fixed('setup', 'intro'),
+    saveIntro: fixed('setup', 'save-intro'),
     manage: fixed('setup', 'manage'),
     add: fixed('setup', 'add'),
     saveAdd: fixed('setup', 'save-add'),

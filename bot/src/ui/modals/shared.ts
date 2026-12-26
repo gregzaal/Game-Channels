@@ -57,13 +57,14 @@ export function textInput(
     value?: string;
     max: number;
     placeholder?: string;
+    required?: boolean;
   },
 ): TextInputBuilder {
   const input = new TextInputBuilder()
     .setCustomId(id)
     .setStyle(options.paragraph ? TextInputStyle.Paragraph : TextInputStyle.Short)
     .setMaxLength(options.max)
-    .setRequired(true);
+    .setRequired(options.required ?? true);
   if (options.value) input.setValue(options.value);
   if (options.placeholder) input.setPlaceholder(options.placeholder);
   return input;

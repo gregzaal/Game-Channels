@@ -16,6 +16,8 @@ export interface PublisherDeps {
    * directory would be written, so it must not post a second card while one is open.
    */
   onChannelMissing(guildId: string): Promise<void>;
+  /** Whether playing a game is enough to be added here. */
+  addsEveryone?: (guildId: string) => Promise<boolean>;
   /** True to leave out components older Discord apps can't show. */
   plain?: () => Promise<boolean>;
   now?: () => number;
@@ -36,7 +38,11 @@ export class DirectoryPublisher {
     const { store, discord } = this.deps;
     const games = await this.deps.loadDirectory(guildId);
     if (!games) return 'off';
-    const view = directoryView({ games }, { plain: (await this.deps.plain?.()) ?? false });
+    const addsEveryone = (await this.deps.addsEveryone?.(guildId)) ?? true;
+    const view = directoryView(
+      { games, addsEveryone },
+      { plain: (await this.deps.plain?.()) ?? false },
+    );
     const hash = createHash('sha256').update(JSON.stringify(view)).digest('hex');
 
     const record = await store.get(guildId);

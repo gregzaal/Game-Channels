@@ -1,5 +1,6 @@
 import {
   applySettingsPatch,
+  defaultIntroText,
   parseGuildSettings,
   type CatalogueGame,
   type GuildSettingsPatch,
@@ -186,9 +187,28 @@ describe('/setup', () => {
     expect(on.how()).toEqual(['update']);
   });
 
+  it('saves a channel message, and goes back to the standard one', async () => {
+    const t = setup();
+    await t.run('command', 'setup');
+    const save = (msg: string) =>
+      t.run('modal', ids.setup.saveIntro(), { fields: { msg: { value: msg } } });
+    expect((await save('Play {game}')).said()).toContain('Your own text');
+    expect(t.stored().introText).toBe('Play {game}');
+    for (const standard of ['  ', defaultIntroText(t.stored())]) {
+      await save('Play {game}');
+      expect((await save(standard)).said()).toContain('The standard text');
+      expect(t.stored().introText).toBeNull();
+    }
+  });
+
   it('opens each form with what is saved', async () => {
     const t = setup();
-    for (const id of [ids.setup.rules(), ids.setup.members(), ids.setup.customize()]) {
+    for (const id of [
+      ids.setup.rules(),
+      ids.setup.members(),
+      ids.setup.intro(),
+      ids.setup.customize(),
+    ]) {
       expect((await t.run('button', id)).shown).toHaveLength(1);
     }
   });

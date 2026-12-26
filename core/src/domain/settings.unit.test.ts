@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applySettingsPatch,
   DEFAULT_WELCOME_TEXT,
+  defaultIntroText,
   parseGuildSettings,
   type GuildSettingsPatch,
 } from './settings.js';
@@ -17,6 +18,7 @@ describe('parseGuildSettings', () => {
       threshold: 4,
       autoJoin: true,
       trackRoleIds: [],
+      introText: null,
       welcome: { enabled: false, ping: false, text: DEFAULT_WELCOME_TEXT, roleIds: [] },
       updatesChannelId: null,
       quietDays: 60,
@@ -26,6 +28,16 @@ describe('parseGuildSettings', () => {
       switchedOnAt: null,
     });
     expect(DEFAULT_WELCOME_TEXT).toBe('Hey {user}! Welcome to the **{game}** channel!');
+  });
+
+  it('promises adding in the introduction only where everyone is added', () => {
+    const intro = (patch: object) => defaultIntroText(parseGuildSettings(patch));
+    expect(intro({})).toBe(
+      '# {game}\nWelcome to the **{game}** channel!\n\nAnyone who plays it is added automatically. Have fun!',
+    );
+    for (const patch of [{ autoJoin: false }, { trackRoleIds: [ROLE] }]) {
+      expect(intro(patch)).toBe('# {game}\nWelcome to the **{game}** channel!\n\nHave fun!');
+    }
   });
 
   it('fills in the rest of a partial welcome', () => {

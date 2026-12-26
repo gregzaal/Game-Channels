@@ -76,6 +76,14 @@ describe('games', () => {
       ]);
     });
 
+    it('puts the text of the server at the top of a new channel', async () => {
+      world = await World.create(db, { settings: { introText: 'Only {game} here' } });
+      await world.plays([1, 2, 3, 4].map((n) => world.person(n)));
+      await world.games.settled();
+      const [intro] = world.channel('factorio').messages;
+      expect(JSON.stringify(intro)).toContain('Only Factorio here');
+    });
+
     it('keeps channels in order of their names', async () => {
       world = await World.create(db);
       for (const game of [1, 2, 3]) {

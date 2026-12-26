@@ -22,7 +22,8 @@ It only sees games that Discord shows as someone's activity. Members who hide th
 | `/games` | See and change your games | Everyone |
 | `/join` | Join a game's channel | Everyone |
 | `/leave` | Leave a game's channel | Everyone |
-| `/setup` | Set up Game Channels, or change how it works | Manage Server |
+| `/dont-track-me` | Stop the bot from recording what you play and adding you to channels, and delete what it recorded. You can undo it in `/games`. | Everyone |
+| `/setup` | Set up Game Channels, or change how it works, including the message at the top of new channels | Manage Server |
 | `/welcome-message` | Turn the welcome message on or off, or change it. It is posted in the game's channel and is off by default. | Manage Server |
 | `/managegame` | Edit, merge, archive or delete a game. | Manage Channels |
 | `/addgame` | Ask the admins for a channel for a game, up to 3 times a day. Admins get the channel at once, however few people play it, and can use an existing one. It asks before it does that, because only the game's players will see it afterwards. | Everyone |
@@ -52,7 +53,7 @@ Requests are limited to 3 per person in 24 hours and 10 open ones per server. Af
 - Members with direct access to a channel are listed in that channel's permissions, where admins can see them.
 - Backups leave out the record of who played what.
 
-Turn off automatic adding in `/games` to delete your play record and stop new ones.
+Use `/dont-track-me`, the button of the same name in any game's channel, or the switch in `/games` to delete your play record and stop new ones.
 
 ## Self-hosting
 

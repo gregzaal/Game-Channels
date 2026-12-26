@@ -179,20 +179,32 @@ export function leaveAskView({ game, directoryChannelId }: LeaveAskInput): Messa
 
 export interface IntroInput {
   game: Omit<GameRef, 'channelId'>;
+  /** The server's own text or the default. `{game}` is filled in. */
+  text: string;
 }
 
 /** Posted once, when a game's channel or thread is created. */
-export function introView({ game }: IntroInput): MessageView {
-  const name = mdName(game.name);
-  const place = game.thread ? 'thread' : 'channel';
+export function introView({ game, text: template }: IntroInput): MessageView {
   return message([
     container(
       ACCENT,
-      text(
-        `## ${name}\nThis ${place} is for people here who play ${name}. Other members do not see it.`,
+      text(fill(template, { game: mdName(game.name) })),
+      row(
+        button(ids.leave.ask(game.id), game.thread ? 'Leave thread' : 'Leave channel'),
+        button(ids.dir.mine(), 'Other games'),
+        button(ids.my.stop(), "Don't track me"),
       ),
-      row(button(ids.leave.ask(game.id), `Leave ${place}`), button(ids.dir.mine(), 'My games')),
     ),
+  ]);
+}
+
+/** After "Don't track me" or `/dont-track-me`. */
+export function notTrackedView(): MessageView {
+  return message([
+    text(
+      'I will not track what you play in this server any more, or add you to channels. What I had on what you played is deleted.\n-# You stay in the channels you are in, and can still join others yourself.',
+    ),
+    row(button(ids.my.auto(true), 'Track me again'), button(ids.dir.mine(), 'My games')),
   ]);
 }
 
@@ -208,14 +220,16 @@ function who(userIds: string[]): string {
   return named.length ? `${named.join(', ')} and ${last}` : last;
 }
 
-/** Fills the welcome text. `{user}` and `{game}` may appear any number of times. */
-export function fillWelcome(template: string, people: string, gameName: string): string {
-  const name = mdName(gameName);
-  const filled = template.replace(/\{(user|game)\}/g, (_, key) => (key === 'user' ? people : name));
+/** Fills in a server's own text. Each placeholder may appear any number of times. */
+function fill(template: string, values: Record<string, string>): string {
+  const filled = template.replace(/\{(\w+)\}/g, (all, key: string) => values[key] ?? all);
   if (filled.length <= MAX_TEXT) return filled;
   // Only a text that repeats a placeholder many times gets here. Don't leave half a mention.
   return `${filled.slice(0, MAX_TEXT - 1).replace(/<[^>]*$|[\uD800-\uDBFF]$/, '')}…`;
 }
+
+export const fillWelcome = (template: string, people: string, gameName: string): string =>
+  fill(template, { user: people, game: mdName(gameName) });
 
 export interface WelcomeInput {
   game: Omit<GameRef, 'channelId'>;

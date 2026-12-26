@@ -238,6 +238,21 @@ describe('buttons', () => {
     expect(t.autoAdd()).toBe(true);
   });
 
+  it('stops tracking from the message in a channel, and leaves that message alone', async () => {
+    const t = setup();
+    await t.run('button', ids.dir.join(1));
+    for (let n = 0; n < 2; n += 1) {
+      const off = await t.run('button', ids.my.stop());
+      expect(off.how()).toEqual(['reply']);
+      expect(off.said()).toContain('will not track');
+      expect(t.autoAdd()).toBe(false);
+    }
+    expect(t.mine.has(1)).toBe(true);
+    const on = await t.run('button', ids.my.auto(true), { ephemeral: true });
+    expect(on.said()).toContain('Automatic adding is on');
+    expect(t.autoAdd()).toBe(true);
+  });
+
   it('shows someone in no games an empty list', async () => {
     const t = setup();
     expect((await t.run('button', ids.dir.mine())).said()).toContain('not in any yet');
@@ -262,6 +277,7 @@ describe('buttons', () => {
     ['button', ids.dir.choose()],
     ['button', ids.my.leave(1)],
     ['button', ids.my.auto(false)],
+    ['button', ids.my.stop()],
     ['modal', ids.dir.saveChoice(1)],
   ] as const)('answers even when the service fails: %s %s', async (kind, id) => {
     const t = setup();

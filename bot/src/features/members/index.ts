@@ -1,4 +1,4 @@
-/** `/games`, `/join` and `/leave`, and the Leave button inside a game's channel. */
+/** `/games`, `/join`, `/leave` and `/dont-track-me`, and the Leave button inside a game's channel. */
 import { cleanGameName, searchByName, type Found } from '@game-channels/core';
 import {
   InteractionContextType,
@@ -12,13 +12,21 @@ import { message, text, type MessageView } from '../../ui/components.js';
 import { databaseId, OUT_OF_DATE } from '../../ui/modals/shared.js';
 import { plainName } from '../../ui/text.js';
 import { noGameView } from '../../ui/views/requests.js';
-import { joinResultView, leaveAskView, leaveResultView } from '../../ui/views/members.js';
+import {
+  joinResultView,
+  leaveAskView,
+  leaveResultView,
+  notTrackedView,
+} from '../../ui/views/members.js';
 import { loadMyGames } from '../directory/handlers.js';
 import type { GamesService, GameSummary, Person } from '../games/service.js';
 import { ADD_GAME_RULE, type CardPermissions } from '../manage/permissions.js';
 
 export interface MembersDeps {
-  service: Pick<GamesService, 'join' | 'leave' | 'games' | 'game' | 'myGames' | 'onChanged'>;
+  service: Pick<
+    GamesService,
+    'join' | 'leave' | 'games' | 'game' | 'myGames' | 'setAutoAdd' | 'onChanged'
+  >;
   /** Who may create a channel, for what `/join` says about a game without one. */
   permissions: Pick<CardPermissions, 'allows'>;
   directoryChannelId: (guildId: string) => Promise<string | undefined>;
@@ -122,6 +130,17 @@ export function memberFeatures(deps: MembersDeps): { features: Feature[]; stop: 
           .setContexts(InteractionContextType.Guild)
           .toJSON(),
         run: async (ctx) => ctx.respond.reply(await loadMyGames(deps, person(ctx))),
+      },
+      {
+        definition: new SlashCommandBuilder()
+          .setName('dont-track-me')
+          .setDescription('Stop recording what you play, and stop adding you to channels')
+          .setContexts(InteractionContextType.Guild)
+          .toJSON(),
+        run: async (ctx) => {
+          await service.setAutoAdd(person(ctx), false);
+          await ctx.respond.reply(notTrackedView());
+        },
       },
       {
         definition: new SlashCommandBuilder()

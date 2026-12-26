@@ -1,6 +1,7 @@
 import {
   channelSlug,
   decideHome,
+  defaultIntroText,
   DISCORD_LIMITS,
   nextMisplaced,
   OVERWRITE_MEMBER,
@@ -599,7 +600,11 @@ export class CreateChannel implements OperationRunner {
       await operations.savePayload(op.id, { ...payload, tried: true });
     }
     const thread = game.accessMode === 'thread';
-    const view = introView({ game: { id: game.id, name: game.name, thread } });
+    const settings = await this.d.ctx.settings(guildId);
+    const view = introView({
+      game: { id: game.id, name: game.name, thread },
+      text: settings.introText ?? defaultIntroText(settings),
+    });
     const sent = await discord.sendMessage(guildId, place, view);
     if (!sent.ok) {
       logger.warn({ guildId, gameId: game.id, failure: sent.failure }, 'no introduction posted');

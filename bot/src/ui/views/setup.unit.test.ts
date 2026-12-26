@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { COUNTS, HOSTILE, ROLES, checkMessage, list, longName, snowflake } from '../testUtils.js';
 import {
   dashboardView,
@@ -8,7 +8,7 @@ import {
   setupWorkingView,
   type SetupSettings,
 } from './setup.js';
-import { welcomeCardView } from './welcomeMessage.js';
+import { welcomeCardView, welcomeLine } from './welcomeMessage.js';
 
 const links = { docsUrl: 'https://example.com/docs', supportUrl: 'https://example.com/support' };
 const settings: SetupSettings = {
@@ -18,6 +18,7 @@ const settings: SetupSettings = {
   autoJoin: true,
   trackRoleIds: ROLES,
   quietDays: 60,
+  introText: null,
   welcome: { enabled: true, ping: false, roleIds: ROLES },
 };
 
@@ -40,6 +41,21 @@ describe('setup views', () => {
         }),
       );
     }
+  });
+
+  it('says what the welcome message does, and where to change it', () => {
+    expect(welcomeLine({ enabled: true, ping: false, roleIds: [] })).toBe(
+      'On, without a ping. Customize with /welcome-message.',
+    );
+    expect(welcomeLine({ enabled: true, ping: true, roleIds: [ROLES[0]!] })).toBe(
+      `On, with a ping. Only for people with <@&${ROLES[0]}>. Customize with /welcome-message.`,
+    );
+  });
+
+  it('keeps the welcome button next to its text, so only one row has the main buttons', () => {
+    const json = JSON.stringify(checkMessage(setupStartView({ settings, links })));
+    expect(json).not.toContain('"Customize"');
+    expect(json.match(/"type":1,/g)).toHaveLength(1);
   });
 
   it.each(COUNTS)('renders the preview with %i games', (n) => {

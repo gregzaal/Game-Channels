@@ -20,7 +20,7 @@ import {
 } from '../components.js';
 import { ids } from '../ids.js';
 import { MAX_TEXT, channel, fitList, mdName, plainName, plural, roleList } from '../text.js';
-import { welcomeSummary, type WelcomeState } from './welcomeMessage.js';
+import { welcomeLine, type WelcomeState } from './welcomeMessage.js';
 
 export interface Links {
   docsUrl: string;
@@ -46,6 +46,8 @@ export interface SetupSettings {
   autoJoin: boolean;
   trackRoleIds: string[];
   quietDays: number | null;
+  /** The server's own text for the top of a channel, or null for the default. */
+  introText: string | null;
   welcome: Omit<WelcomeState, 'text'>;
 }
 
@@ -73,10 +75,13 @@ function settingsLines(s: SetupSettings): InContainer[] {
     section(`**New channels**\n${rulesText(s)}`, button(ids.setup.rules(), 'Change')),
     section(`**Members**\n${members}`, button(ids.setup.members(), 'Change')),
     text(`**Quiet channels**\n${quiet}`),
-    text(`**Welcome message**\n${welcomeSummary(s.welcome)}`),
-    row(
+    section(
+      `**Channel message**\nPosted at the top of each new channel. ${s.introText === null ? 'The standard text.' : 'Your own text.'}`,
+      button(ids.setup.intro(), 'Change'),
+    ),
+    section(
+      `**Welcome message**\n${welcomeLine(s.welcome)}`,
       button(ids.setup.welcome(!s.welcome.enabled), s.welcome.enabled ? 'Turn off' : 'Turn on'),
-      button(ids.setup.customize(), 'Customize'),
     ),
   ];
 }

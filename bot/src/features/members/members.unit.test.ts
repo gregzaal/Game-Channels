@@ -46,6 +46,7 @@ function setup() {
       joined.delete(id);
       return { result: 'left' as const, game: all.find((g) => g.id === id)! };
     },
+    setAutoAdd: vi.fn(async (_who: Person, _on: boolean) => undefined),
     onChanged: (listener: typeof changed) => {
       changed = listener;
       return () => undefined;
@@ -77,8 +78,21 @@ function setup() {
     } as unknown as AutocompleteInteraction);
     return names;
   };
-  return { run, suggest, joined, games, change: () => changed(GUILD) };
+  return { run, suggest, joined, games, service, change: () => changed(GUILD) };
 }
+
+describe('/dont-track-me', () => {
+  it('opts the person out and offers the way back', async () => {
+    const t = setup();
+    const said = (await t.run('command', 'dont-track-me')).said();
+    expect(t.service.setAutoAdd).toHaveBeenCalledWith(
+      { guildId: GUILD, userId: '200000000000000001' },
+      false,
+    );
+    expect(said).toContain('will not track');
+    expect(said).toContain(ids.my.auto(true));
+  });
+});
 
 describe('/games, /join and /leave', () => {
   it('suggests games to join, most played first, without those the person is in', async () => {

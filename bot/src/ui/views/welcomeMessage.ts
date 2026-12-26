@@ -19,11 +19,21 @@ export interface WelcomeState {
   roleIds: string[];
 }
 
+const OFF = 'Off. People are added without a message.';
+const only = (roleIds: string[]): string =>
+  roleIds.length ? ` Only for people with ${roleList(roleIds)}.` : '';
+
+/** The same for /setup, which leaves the rest to the command. */
+export function welcomeLine({ enabled, ping, roleIds }: Omit<WelcomeState, 'text'>): string {
+  if (!enabled) return OFF;
+  return `On, ${ping ? 'with' : 'without'} a ping.${only(roleIds)} Customize with /welcome-message.`;
+}
+
 /** One or two sentences on what the welcome message does now. */
 export function welcomeSummary({ enabled, ping, roleIds }: Omit<WelcomeState, 'text'>): string {
-  if (!enabled) return 'Off. People are added without a message.';
+  if (!enabled) return OFF;
   const how = `Posted in the game's channel, ${ping ? 'with' : 'without'} a ping.`;
-  return `On. ${how}${roleIds.length ? ` Only for people with ${roleList(roleIds)}.` : ''}`;
+  return `On. ${how}${only(roleIds)}`;
 }
 
 export interface WelcomeCardInput {

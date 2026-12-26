@@ -8,6 +8,7 @@ import {
   joinedView,
   leaveAskView,
   myGamesView,
+  notTrackedView,
   welcomeView,
 } from './members.js';
 
@@ -26,10 +27,19 @@ describe('member views', () => {
       for (const result of ['joined', 'already', 'left'] as const) {
         safe(joinedView({ game: { ...game, thread }, result }));
       }
-      safe(introView({ game: { ...game, thread, name: HOSTILE } }));
+      safe(introView({ game: { ...game, thread, name: HOSTILE }, text: '# {game}\nHi {user}' }));
       safe(leaveAskView({ game: { ...game, thread }, directoryChannelId: snowflake(2) }));
-      checkMessage(introView({ game: { id: 1, name: longName(1), thread } }));
+      const text = '{game}'.repeat(166);
+      checkMessage(introView({ game: { id: 1, name: longName(1), thread }, text }));
     }
+  });
+
+  it('offers leaving, other games and no tracking under the introduction', () => {
+    const view = introView({ game: { id: 1, name: 'Factorio' }, text: '# {game}\n**{game}** {x}' });
+    const json = JSON.stringify(checkMessage(view));
+    expect(json).toContain('# Factorio\\n**Factorio** {x}');
+    expect(json).toMatch(/"Leave channel".*"Other games".*"Don't track me"/);
+    checkMessage(notTrackedView());
   });
 
   it.each(COUNTS)('render my games and a choice at %i games', (n) => {

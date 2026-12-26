@@ -3,6 +3,7 @@ import { z } from 'zod';
 /** The welcome message's built-in text. */
 export const DEFAULT_WELCOME_TEXT = 'Hey {user}! Welcome to the **{game}** channel!';
 export const MAX_WELCOME_TEXT = 500;
+export const MAX_INTRO_TEXT = 1_000;
 /** Most roles one role filter can hold, for tracking and for the welcome message. */
 export const MAX_FILTER_ROLES = 10;
 
@@ -37,6 +38,12 @@ const settingsFields = {
   /** Different people who must play a game within 7 days before it gets a channel. */
   threshold: z.number().int().min(2).max(20),
   autoJoin: z.boolean(),
+  /** The message at the top of a new channel. Null means {@link defaultIntroText}. */
+  introText: z
+    .string()
+    .max(MAX_INTRO_TEXT)
+    .refine((s) => s.trim() !== '', 'must not be empty')
+    .nullable(),
   /** Only people with one of these are tracked. Empty means everyone. */
   trackRoleIds: roleIds,
   updatesChannelId: snowflake.nullable(),
@@ -62,6 +69,7 @@ export const guildSettingsSchema = z.object({
   createMode: settingsFields.createMode.default('auto'),
   threshold: settingsFields.threshold.default(4),
   autoJoin: settingsFields.autoJoin.default(true),
+  introText: settingsFields.introText.default(null),
   trackRoleIds: settingsFields.trackRoleIds.default([]),
   welcome: z
     .object({
@@ -81,6 +89,16 @@ export const guildSettingsSchema = z.object({
 
 export type GuildSettings = z.infer<typeof guildSettingsSchema>;
 export type WelcomeSettings = GuildSettings['welcome'];
+
+/** Whether anyone who plays a game is added to its channel, unless they opted out. */
+export const addsEveryone = (s: Pick<GuildSettings, 'autoJoin' | 'trackRoleIds'>): boolean =>
+  s.autoJoin && s.trackRoleIds.length === 0;
+
+/** The built-in introduction, which only promises adding where the server does it. */
+export function defaultIntroText(s: Pick<GuildSettings, 'autoJoin' | 'trackRoleIds'>): string {
+  const adding = addsEveryone(s) ? 'Anyone who plays it is added automatically. ' : '';
+  return `# {game}\nWelcome to the **{game}** channel!\n\n${adding}Have fun!`;
+}
 
 /** Reads stored settings. Throws a `ZodError` on a corrupt value, which quarantines the guild. */
 export function parseGuildSettings(raw: unknown): GuildSettings {
