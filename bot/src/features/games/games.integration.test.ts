@@ -45,7 +45,10 @@ describe('games', () => {
       world.guild.createChannel({
         kind: 'text',
         name: UPDATES,
-        overwrites: [{ id: GUILD, type: 0, allow: 0n, deny: VIEW }],
+        overwrites: [
+          { id: BOT, type: 1, allow: VIEW, deny: 0n },
+          { id: GUILD, type: 0, allow: 0n, deny: VIEW },
+        ],
       }),
     );
     // A real id has 17 digits or more, as this one does.
@@ -708,6 +711,39 @@ describe('games', () => {
       world.games.onChannelEvent(GUILD, id);
       await world.advance(MINUTE);
       expect(world.viewers('factorio')).toEqual(people);
+    });
+  });
+
+  describe('a channel that disappears because the bot is shut out of it', () => {
+    it('does not count as deleted, however often it is looked at', async () => {
+      const people = await playing();
+      const cards = await updatesChannel();
+      const { id, overwrites } = world.channel('factorio');
+      const own = overwrites.get(BOT)!;
+      world.guild.byHand(() => world.guild.deleteOverwrite(id, BOT));
+      expect(world.discord.snapshot().some((c) => c.id === id)).toBe(false);
+      expect(await world.discord.getChannel(GUILD, id)).toEqual({
+        ok: false,
+        failure: { kind: 'forbidden' },
+      });
+      await world.advance(MINUTE);
+      await world.restart();
+      await world.daily();
+      // Someone new plays, and someone goes.
+      const late = world.person(50);
+      await world.plays([late]);
+      await world.leave(people[0]!);
+      await world.advance(HOUR);
+      await world.daily();
+      expect(world.texts().map((c) => c.name)).toEqual(['factorio', 'updates']);
+      expect(await world.game()).toMatchObject({ state: 'active', channelId: id });
+      expect(cards()).toHaveLength(1);
+      expect(cards()[0]).toContain('cannot see the channel');
+
+      world.guild.byHand(() => world.guild.putOverwrite(id, own));
+      await world.advance(HOUR);
+      expect(world.viewers('factorio')).toEqual([...people.slice(1), late].sort());
+      expect((await world.games.status(GUILD)).problems).toEqual([]);
     });
   });
 

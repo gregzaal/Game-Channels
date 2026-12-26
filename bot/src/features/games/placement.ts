@@ -275,8 +275,12 @@ export class Placement {
     return result.failure.kind === 'limit' ? DONE : result;
   }
 
-  /** Puts categories in order, and the channels the bot placed in them. */
+  /**
+   * Puts categories in order, and the channels the bot placed in them. On hold everything
+   * stays where it is, and the next time after it catches up.
+   */
   async sort(guildId: string, ordinals: readonly number[]): Promise<Result> {
+    if ((await this.ctx.policy()).hold) return DONE;
     const { discord, resources, games } = this.ctx.deps;
     const channels = discord.cachedChannels(guildId);
     if (!channels) throw new ServerUnavailableError();

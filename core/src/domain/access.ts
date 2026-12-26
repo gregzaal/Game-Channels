@@ -239,7 +239,6 @@ export function planRoleBudget(
   limits: Limits,
 ): RoleBudget {
   const perRequest = DISCORD_LIMITS.overwritesPerRequest;
-  const slack = limits.rolePromoteAt - limits.roleDemoteBelow;
   const entries = (g: RoleBudgetGame) => g.members + g.otherEntries;
   const smallestFirst = (a: RoleBudgetGame, b: RoleBudgetGame) =>
     a.members - b.members || a.guildGameId - b.guildGameId;
@@ -266,9 +265,7 @@ export function planRoleBudget(
   const smallest = withRole[0];
   if (slots < 0 && smallest) return done('demote', smallest, 'reserve');
 
-  const shrunk = withRole.find(
-    (g) => g.members < limits.roleDemoteBelow && entries(g) <= perRequest - slack,
-  );
+  const shrunk = withRole.find((g) => isTooSmallForRole(g, limits));
   if (shrunk) return done('demote', shrunk, 'small');
 
   // The second case is a channel with many entries of other people's. A role helps only
@@ -290,6 +287,16 @@ export function planRoleBudget(
     return done('demote', smallest, 'handover');
   }
   return { next: null, full };
+}
+
+/** Whether a game with a role does better without one. */
+export function isTooSmallForRole(
+  { members, otherEntries }: Pick<RoleBudgetGame, 'members' | 'otherEntries'>,
+  limits: Limits,
+): boolean {
+  const slack = limits.rolePromoteAt - limits.roleDemoteBelow;
+  const entries = members + otherEntries;
+  return members < limits.roleDemoteBelow && entries <= DISCORD_LIMITS.overwritesPerRequest - slack;
 }
 
 export interface CreateAccessPlan {

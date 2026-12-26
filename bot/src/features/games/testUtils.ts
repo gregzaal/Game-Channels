@@ -434,7 +434,10 @@ export class World {
       this.guild.createChannel({
         kind: 'text',
         name: 'updates',
-        overwrites: [{ id: GUILD, type: 0, allow: 0n, deny: 1024n }],
+        overwrites: [
+          { id: BOT, type: 1, allow: 1024n | 2048n, deny: 0n },
+          { id: GUILD, type: 0, allow: 0n, deny: 1024n },
+        ],
       }),
     );
     await this.settings.change(GUILD, { updatesChannelId: channel.id });

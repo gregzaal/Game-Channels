@@ -48,7 +48,7 @@ export class FakeDiscord implements DiscordActions {
   readonly log: { method: string; args: unknown[] }[] = [];
   /** Asked before each request. */
   fault: (method: string, n: number) => Fault | undefined = () => undefined;
-  /** Channels the bot can't read. */
+  /** Channels Discord lists and hides the details of. Others it can't see aren't listed. */
   readonly hidden = new Set<string>();
   /** False while Discord reports an outage of the server. */
   available = true;
@@ -66,7 +66,9 @@ export class FakeDiscord implements DiscordActions {
   }
 
   snapshot(): ChannelInfo[] {
-    return [...this.guild.channels.values()].map((c) => this.info(c));
+    return [...this.guild.channels.values()]
+      .filter((c) => this.guild.botSees(c.id))
+      .map((c) => this.info(c));
   }
 
   cachedChannels(): ChannelInfo[] | null {
@@ -129,7 +131,7 @@ export class FakeDiscord implements DiscordActions {
 
   getChannel(guildId: string, id: string): Promise<Result<ChannelInfo>> {
     return this.call('getChannel', [guildId, id], () => {
-      const channel = this.guild.channel(id);
+      const channel = this.guild.reach(id);
       if (this.hidden.has(id)) throw new DiscordRefusal(50001, 'Missing Access');
       return this.info(channel);
     });
@@ -326,7 +328,7 @@ export class FakeDiscord implements DiscordActions {
     mark: string,
   ): Promise<Result<{ messageId: string } | null>> {
     return this.call('findMessage', [guildId, id, mark], () => {
-      const place = this.guild.threads.get(id) ?? this.guild.channel(id);
+      const place = this.guild.threads.get(id) ?? this.guild.reach(id);
       const found = place.messages.find(
         (m) => m.authorId === this.botId && JSON.stringify(m.body).includes(mark),
       );
@@ -340,7 +342,7 @@ export class FakeDiscord implements DiscordActions {
     gameId: number,
   ): Promise<Result<{ messageId: string } | null>> {
     return this.call('findIntroduction', [guildId, id, gameId], () => {
-      const place = this.guild.threads.get(id) ?? this.guild.channel(id);
+      const place = this.guild.threads.get(id) ?? this.guild.reach(id);
       const shown = (body: unknown): { type: number }[] | undefined =>
         (JSON.parse(JSON.stringify(body)) as { components?: { type: number }[] }).components;
       const found = place.messages.find(
@@ -367,7 +369,7 @@ export class FakeDiscord implements DiscordActions {
     view: Parameters<DiscordActions['editMessage']>[3],
   ): Promise<Result> {
     return this.call('editMessage', [guildId, channelId, messageId, view], () => {
-      const place = this.guild.threads.get(channelId) ?? this.guild.channel(channelId);
+      const place = this.guild.threads.get(channelId) ?? this.guild.reach(channelId);
       const message = place.messages.find((m) => m.id === messageId);
       if (!message) throw new DiscordRefusal(10008, 'Unknown Message');
       message.body = view;
@@ -381,7 +383,7 @@ export class FakeDiscord implements DiscordActions {
   ): Promise<Result<{ id: string; authorId: string }[]>> {
     return this.call('recentMessages', [guildId, id, limit], () =>
       this.guild
-        .channel(id)
+        .reach(id)
         .messages.slice(0, limit)
         .map((m) => ({ id: m.id, authorId: m.authorId })),
     );

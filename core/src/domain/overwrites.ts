@@ -263,6 +263,11 @@ export interface AccessInspection {
    * with category", and may be public. Put the full set back and say so.
    */
   reset: boolean;
+  /**
+   * Nothing is wrong but that the bot has no entry of its own, and gets in as an
+   * administrator. The old Python bot left its channels like that.
+   */
+  botMissing: boolean;
   /** People taken off by hand. Treat as leaving. Empty after a reset. */
   removed: string[];
   /** People put on by hand. Record them as members and leave them alone. */
@@ -293,13 +298,15 @@ export function inspectOverwrites(input: {
   );
   const expected = new Set(input.expected);
   const removed = input.expected.filter((id) => !viewers.has(id));
+  const botMissing = !viewers.has(input.botId);
   const reset =
     !hidden ||
-    !viewers.has(input.botId) ||
+    (botMissing && removed.length > 0) ||
     (input.roleId !== null && !canView(find(OVERWRITE_ROLE, input.roleId))) ||
     removed.length > Math.max(3, input.expected.length * 0.05);
   return {
     reset,
+    botMissing: botMissing && !reset,
     removed: reset ? [] : removed,
     found: [...viewers].filter((id) => id !== input.botId && !expected.has(id)),
   };

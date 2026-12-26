@@ -12,7 +12,7 @@ export const RUNTIME_FLAGS = {
   SWEEP_DISABLED: 'sweep.disabled',
   /**
    * Hold: people are added and removed, channels are created and commands answer,
-   * but nothing is converted to or from a role, archived, removed, split, deleted or
+   * but nothing is converted to or from a role, archived, removed, split, sorted, deleted or
    * moved from a thread. Such work that a person asks for waits until it is over.
    */
   HOLD: 'lifecycle.hold',

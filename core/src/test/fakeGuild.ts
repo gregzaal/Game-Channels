@@ -91,6 +91,8 @@ export class FakeGuild {
   /** Channels whose messages by people may be lost, because someone decided so. */
   readonly doomed = new Set<string>();
   private nextId = 1000;
+  /** Whether a person is doing it, who gets at everything. */
+  private asPerson = false;
 
   constructor(
     botPermissions: bigint,
@@ -112,10 +114,12 @@ export class FakeGuild {
   /** Something a person does by hand. Free, and held to the same ceilings. */
   byHand<T>(action: () => T): T {
     const before = this.requests;
+    this.asPerson = true;
     try {
       return action();
     } finally {
       this.requests = before;
+      this.asPerson = false;
     }
   }
 
@@ -216,7 +220,7 @@ export class FakeGuild {
     edit: { name?: string; parentId?: string | null; overwrites?: readonly Overwrite[] },
   ): FakeChannel {
     this.requests++;
-    const channel = this.channel(id);
+    const channel = this.reach(id);
     const overwrites = edit.overwrites ? this.checkList(edit.overwrites) : null;
     if (edit.parentId && edit.parentId !== channel.parentId) this.checkParent(edit.parentId);
     if (edit.name !== undefined) channel.name = edit.name;
@@ -229,6 +233,7 @@ export class FakeGuild {
   deleteChannel(id: string): void {
     this.requests++;
     const thread = this.threads.get(id);
+    if (!thread) this.reach(id);
     const inIt = [...this.threads.values()].filter((t) => t.parentId === id);
     const lost = [thread ?? this.channel(id), ...inIt];
     if (!this.doomed.has(id) && lost.some((c) => c.humanMessages > 0)) {
@@ -252,6 +257,7 @@ export class FakeGuild {
 
   sendMessage(channelId: string, body: unknown): string {
     this.requests++;
+    if (!this.threads.has(channelId)) this.reach(channelId);
     return this.post(channelId, this.botId, body);
   }
 
@@ -277,7 +283,7 @@ export class FakeGuild {
 
   putOverwrite(channelId: string, overwrite: Overwrite): void {
     this.requests++;
-    const channel = this.channel(channelId);
+    const channel = this.reach(channelId);
     this.checkBits(overwrite);
     if (!this.known(overwrite)) throw new DiscordRefusal(10009, 'unknown overwrite'); // measured
     if (
@@ -293,7 +299,7 @@ export class FakeGuild {
   /** Deleting one that isn't there succeeds (measured). */
   deleteOverwrite(channelId: string, id: string): void {
     this.requests++;
-    this.channel(channelId).overwrites.delete(id);
+    this.reach(channelId).overwrites.delete(id);
     this.onChange([channelId]);
   }
 
@@ -310,6 +316,22 @@ export class FakeGuild {
   channel(id: string): FakeChannel {
     const channel = this.channels.get(id);
     if (!channel) throw new DiscordRefusal(10003, 'unknown channel');
+    return channel;
+  }
+
+  /**
+   * Whether the bot sees a channel. Measured: when it doesn't, reading or changing anything
+   * about the channel answers 50001, also right after it hid the channel from itself, and
+   * neither the list of channels nor the gateway mentions it.
+   */
+  botSees(channelId: string): boolean {
+    return this.canView(channelId, this.botId);
+  }
+
+  /** A channel, for a request of the bot's about it. */
+  reach(id: string): FakeChannel {
+    const channel = this.channel(id);
+    if (!this.asPerson && !this.botSees(id)) throw new DiscordRefusal(50001, 'missing access');
     return channel;
   }
 
@@ -400,6 +422,9 @@ export class FakeGuild {
   /** Discord's rule: `@everyone`, then roles, then the person's own entry. */
   canView(channelId: string, userId: string): boolean {
     const { overwrites } = this.channel(channelId);
+    if (userId === this.botId && (this.botPermissions & PERMISSIONS.administrator) !== 0n) {
+      return true;
+    }
     const own = overwrites.get(userId);
     if (own && (own.allow & VIEW) !== 0n) return true;
     if (own && (own.deny & VIEW) !== 0n) return false;

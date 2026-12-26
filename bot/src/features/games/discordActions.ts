@@ -26,6 +26,7 @@ import {
   type APIRole,
   type APITextChannel,
   type APIThreadChannel,
+  type APIUser,
   type Client,
   type NonThreadGuildBasedChannel,
   type RateLimitData,
@@ -453,8 +454,11 @@ export class RestDiscordActions implements DiscordActions {
 
   constructor(private readonly client: Client) {}
 
+  /** The bot's own ID, for a client that never connects to the gateway. */
+  private self: string | undefined;
+
   get botId(): string {
-    const id = this.client.user?.id;
+    const id = this.client.user?.id ?? this.self;
     if (!id) throw new Error('Not connected to Discord yet');
     return id;
   }
@@ -590,6 +594,19 @@ export class RestDiscordActions implements DiscordActions {
     };
     if (guild) channels._add(data, guild);
     return fromApi(data);
+  }
+
+  /** Asks who the bot is, which is otherwise known from connecting. */
+  async identify(): Promise<string> {
+    const { id } = (await this.rest.get(Routes.user())) as APIUser;
+    return (this.self = id);
+  }
+
+  /** `missing` or `forbidden` when the bot isn't in the server. */
+  serverName(guildId: string): Promise<Result<string>> {
+    return attempt(
+      async () => ((await this.rest.get(Routes.guild(guildId))) as { name: string }).name,
+    );
   }
 
   /** The server's own rules about who may use the bot's commands. Throws when refused. */

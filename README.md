@@ -90,6 +90,24 @@ The database is set up automatically on start. Backups are optional and off unti
 
 The bot does not need Administrator.
 
+### Coming from the old Python version
+
+The importer brings over the games, channels and people of the old bot, from its `guilds` folder. It only writes to the database. It reads your server from Discord and changes nothing there.
+
+1. Use the same application, so that the bot stays the same member of your server. Leave Administrator on for now. The old bot never gave itself access to the channels it made.
+2. See what would happen. The old bot may keep running:
+
+   ```sh
+   docker compose build
+   docker compose run --rm -v /path/to/guilds:/old:ro bot node bot/dist/import/cli.js --from /old
+   ```
+
+3. Stop the old bot for good. Two bots with one token would share the events between them.
+4. Run the same command again with `--apply` at the end, then start the new bot with `docker compose up -d`.
+5. Within a day the bot gives itself access to every channel. Run the command from step 2 again. Once it says that Administrator can be taken away, do that.
+
+Each server is imported once. Running it again changes nothing.
+
 ## Licence
 
 [GNU Affero General Public License v3.0](LICENSE)

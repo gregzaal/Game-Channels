@@ -1,5 +1,6 @@
 import {
   inspectOverwrites,
+  isTooSmallForRole,
   utcDay,
   type GuildGameRow,
   type MembershipRecord,
@@ -8,7 +9,7 @@ import { chunk, mdName } from '../../ui/text.js';
 import { noteView } from '../../ui/views/updates.js';
 import { hasRoleAccess, placeOf, type AccessWriter, type SyncResult } from './access.js';
 import { subjects, type Cards } from './cards.js';
-import type { GamesContext } from './context.js';
+import type { GamesContext, Policy } from './context.js';
 import type { ChannelInfo } from './discordActions.js';
 import type { OperationEngine } from './engine.js';
 import { nameOf, stateWithoutArchive, WITHOUT_CHANNEL, type Lifecycle } from './lifecycle.js';
@@ -188,7 +189,8 @@ export class Reconciler {
   /** @param changed ids of channels, threads and roles. Returns games to look at closely. */
   private async changed(guildId: string, changed: ReadonlySet<string>): Promise<number[]> {
     const { discord, games, memberships, resources } = this.d.ctx.deps;
-    if ((await this.d.ctx.policy()).paused) return [];
+    const policy = await this.d.ctx.policy();
+    if (policy.paused) return [];
     const channels = discord.cachedChannels(guildId);
     if (!channels) return [];
     const suspects: number[] = [];
@@ -210,7 +212,7 @@ export class Reconciler {
     const rows = byGame(await memberships.ofGames(concerned.map((g) => g.id)));
     for (const game of concerned) {
       const channel = byId.get(game.channelId ?? '');
-      if (this.looksWrong(game, channel, rows.get(game.id) ?? [])) suspects.push(game.id);
+      if (this.looksWrong(game, channel, rows.get(game.id) ?? [], policy)) suspects.push(game.id);
     }
     return suspects;
   }
@@ -475,13 +477,14 @@ export class Reconciler {
     }
 
     const rows = byGame(await memberships.ofGuild(guildId));
+    const policy = await ctx.policy();
     return known
       .filter((g) => SETTLED.includes(g.state))
       .filter((g) =>
         // Who is in a thread can only be asked for, one request each.
         g.accessMode === 'thread'
           ? daily
-          : this.looksWrong(g, byId.get(g.channelId ?? ''), rows.get(g.id) ?? []),
+          : this.looksWrong(g, byId.get(g.channelId ?? ''), rows.get(g.id) ?? [], policy),
       )
       .map((g) => g.id);
   }
@@ -512,12 +515,35 @@ export class Reconciler {
     game: GuildGameRow,
     channel: ChannelInfo | undefined,
     rows: readonly MembershipRecord[],
+    policy: Policy,
   ): boolean {
     if (!channel || channel.hidden || this.roleIsGone(game)) return true;
     if (channel.name !== game.channelName) return true;
     if (game.placedBy === 'bot' && channel.parentId !== game.parentId) return true;
-    const { reset, removed, found } = this.access(channel, rows, game);
-    return reset || removed.length > 0 || found.length > 0;
+    const { reset, botMissing, removed, found } = this.access(channel, rows, game);
+    if (reset || removed.length > 0 || found.length > 0) return true;
+    return (
+      botMissing && !this.isLeftAlone(game, policy) && !this.losesRole(game, channel, rows, policy)
+    );
+  }
+
+  /** Whether it is about to go back to direct access, which gives the bot its entry as well. */
+  private losesRole(
+    game: GuildGameRow,
+    channel: ChannelInfo,
+    rows: readonly MembershipRecord[],
+    { limits }: Policy,
+  ): boolean {
+    if (game.accessMode !== 'role' || game.roleBy !== 'bot' || game.state !== 'active')
+      return false;
+    const members = rows.filter((m) => m.state === 'joined' || m.state === 'joining').length;
+    const own = this.d.access.ownEntries(channel.overwrites).size;
+    return isTooSmallForRole({ members, otherEntries: channel.overwrites.length - own }, limits);
+  }
+
+  /** On hold, what the old bot made stays as it is, so that the old bot could go on with it. */
+  private isLeftAlone(game: GuildGameRow, { hold }: Policy): boolean {
+    return hold && game.source === 'import';
   }
 
   private roleIsGone({ guildId, roleId }: GuildGameRow): boolean {
@@ -548,7 +574,8 @@ export class Reconciler {
     await this.acceptPlace(game, channel);
 
     const rows = await memberships.ofGame(gameId);
-    const { reset, removed, found } = this.access(channel, rows, game);
+    const { reset, botMissing, removed, found } = this.access(channel, rows, game);
+    const leftAlone = this.isLeftAlone(game, await ctx.policy());
     if (found.length > 0) {
       const people = ctx.members(guildId, found);
       const joined = found.filter((id) => people.get(id)?.bot === false);
@@ -557,11 +584,12 @@ export class Reconciler {
       for (const id of found) {
         if (people.get(id)?.bot) this.bots.add(id);
         // Any more of them are for the next time, because nobody misses these.
-        if (people.get(id) !== null || ctx.isEnough(guildId, writes)) continue;
+        if (leftAlone || people.get(id) !== null || ctx.isEnough(guildId, writes)) continue;
         writes += 1;
         await discord.deleteOverwrite(guildId, channel.id, id, 'Not in the server any more');
       }
     }
+    if (leftAlone && (reset || botMissing)) return;
     if (reset) {
       // Whoever has the role still has it.
       if (game.accessMode !== 'role') await memberships.reopen(gameId);
@@ -577,7 +605,8 @@ export class Reconciler {
           }),
         );
       }
-    } else if (removed.length > 0) {
+    } else {
+      if (botMissing) this.report(game, await this.d.access.repair(game, {}));
       await memberships.set(guildId, gameId, removed, 'left');
     }
     if (reset || removed.length > 0 || found.length > 0) ctx.changed(guildId);

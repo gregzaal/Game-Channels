@@ -99,6 +99,8 @@ function pressable(on: Json, customId: string): ComponentType {
 export class WiredApp {
   readonly guildId: string;
   readonly guild: FakeGuild;
+  /** Bots in the server, besides this one. */
+  readonly bots = new Set<string>();
   /** Set for a process that serves the same server as another one, which keeps what is Discord's. */
   private readonly first: WiredApp;
   /** Every process that was ever connected to this server. */
@@ -196,7 +198,7 @@ export class WiredApp {
       ...options
     }: {
       seed?: CatalogueSeed;
-      prepare?: (t: WiredApp) => void;
+      prepare?: (t: WiredApp) => void | Promise<void>;
       keep?: boolean;
     } & ProcessOptions = {},
   ): Promise<WiredApp> {
@@ -205,7 +207,7 @@ export class WiredApp {
       await env.handle.pool.query('DELETE FROM runtime_flags');
     }
     const world = new WiredApp(env, seed, options);
-    prepare?.(world);
+    await prepare?.(world);
     await world.start();
     return world;
   }
@@ -473,6 +475,14 @@ export class WiredApp {
     this.packet('GUILD_MEMBER_ADD', { guild_id: this.guildId, ...this.member(userId) });
   }
 
+  /** A person changes what the bot's role may do. */
+  setBotPermissions(permissions: bigint): void {
+    this.guild.botPermissions = permissions;
+    // Every channel may come into sight or go out of it.
+    this.changed = 'any';
+    this.tell();
+  }
+
   /** A person makes a role in Discord. */
   makesRole(name: string): string {
     const id = this.guild.byHand(() => this.guild.createRole(name));
@@ -689,7 +699,8 @@ export class WiredApp {
     for (const id of new Set(ids)) {
       const channel = this.guild.channels.get(id);
       const before = this.told.get(id);
-      if (!channel) {
+      // The worst case: that it looks deleted when the bot may not see it any more.
+      if (!channel || !this.guild.botSees(id)) {
         this.told.delete(id);
         if (before) this.packet('CHANNEL_DELETE', JSON.parse(before));
         continue;
@@ -722,7 +733,8 @@ export class WiredApp {
     return new Map(this.rolePayloads().map((r) => [String(r.id), JSON.stringify(r)]));
   }
 
-  private readonly makeRequest: MakeRequest = async (url, init) => {
+  /** Discord's answer to a request, for clients of others as well. */
+  readonly makeRequest: MakeRequest = async (url, init) => {
     const { pathname } = new URL(url);
     const path = pathname.replace(/^\/api\/v\d+/, '');
     const method = init.method ?? 'GET';
@@ -744,7 +756,7 @@ export class WiredApp {
       return respond(answer === undefined ? 204 : 200, answer);
     } catch (err) {
       if (!(err instanceof DiscordRefusal)) throw err;
-      const status = err.code === 50013 ? 403 : err.code < 20_000 ? 404 : 400;
+      const status = err.code === 50013 || err.code === 50001 ? 403 : err.code < 20_000 ? 404 : 400;
       return respond(status, { code: err.code, message: err.message });
     } finally {
       this.inFlight -= 1;
@@ -761,7 +773,7 @@ export class WiredApp {
     const [root, id = '', part, sub, kind, last = ''] = path;
     const one = (body ?? {}) as Json;
     const user = (userId: string) => this.user(userId);
-    if (root === 'guilds' && id !== this.guildId) throw new Error(`not the server ${id}`);
+    if (root === 'guilds' && id !== this.guildId) throw new DiscordRefusal(10004, 'unknown guild');
     switch (`${method} ${root}${part ? `/${part}` : ''}`) {
       case 'PUT applications/commands':
         registered = (body as Json[]).map(({ name }, i) => ({ id: `${300 + i}`, name }));
@@ -770,6 +782,10 @@ export class WiredApp {
         return registered;
       case 'GET applications/guilds':
         return this.commandPermissions;
+      case 'GET users':
+        return this.user(BOT);
+      case 'GET guilds':
+        return { id, name: 'Test' };
       case 'GET guilds/channels':
         return this.channels();
       case 'POST guilds/channels':
@@ -839,7 +855,7 @@ export class WiredApp {
         return undefined;
       case 'GET channels': {
         const thread = guild.threads.get(id);
-        return thread ? this.threadPayload(thread) : this.channelPayload(guild.channel(id));
+        return thread ? this.threadPayload(thread) : this.channelPayload(guild.reach(id));
       }
       case 'PATCH channels':
         if (guild.threads.has(id)) {
@@ -867,7 +883,7 @@ export class WiredApp {
       case 'POST channels/messages':
         return message({ id: guild.sendMessage(id, body), author: user(BOT) });
       case 'GET channels/messages': {
-        const list = (guild.threads.get(id) ?? guild.channel(id)).messages.map((m) =>
+        const list = (guild.threads.get(id) ?? guild.reach(id)).messages.map((m) =>
           message({
             ...(typeof m.body === 'string' ? { content: m.body } : (m.body as Json)),
             id: m.id,
@@ -881,7 +897,7 @@ export class WiredApp {
         return found;
       }
       case 'PATCH channels/messages': {
-        const place = guild.threads.get(id) ?? guild.channel(id);
+        const place = guild.threads.get(id) ?? guild.reach(id);
         const found = place.messages.find((m) => m.id === sub);
         if (!found) throw new DiscordRefusal(10008, 'unknown message');
         found.body = body;
@@ -914,7 +930,7 @@ export class WiredApp {
       username: `user${id.slice(-3)}`,
       discriminator: '0',
       avatar: null,
-      bot: id === BOT,
+      bot: id === BOT || this.first.bots.has(id),
     };
   }
 
@@ -941,7 +957,9 @@ export class WiredApp {
   }
 
   private channels(): Json[] {
-    return [...this.guild.channels.values()].map((c) => this.channelPayload(c));
+    return [...this.guild.channels.values()]
+      .filter((c) => this.guild.botSees(c.id))
+      .map((c) => this.channelPayload(c));
   }
 
   private channelPayload(c: FakeChannel): Json {
@@ -1010,7 +1028,10 @@ export class WiredApp {
     return [
       role(this.guildId, '@everyone', 1024n, 0),
       role(BOT_ROLE, 'Bot', this.guild.botPermissions, 50),
-      ...others.map((id) => role(id, this.guild.roleInfo.get(id)?.name ?? 'Role', 0n, 1)),
+      ...others.map((id) => {
+        const { name = 'Role', permissions = 0n } = this.guild.roleInfo.get(id) ?? {};
+        return role(id, name, permissions, 1);
+      }),
     ];
   }
 

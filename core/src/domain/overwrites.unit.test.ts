@@ -281,8 +281,18 @@ describe('inspectOverwrites', () => {
   it('sees nothing wrong', () => {
     expect(inspect([...BASE, ...members(3)], ids(3))).toEqual({
       reset: false,
+      botMissing: false,
       removed: [],
       found: [],
+    });
+  });
+
+  it('tells a channel that only lacks the bot from a reset', () => {
+    const old = [role(GUILD, 0n, VIEW), role(ROLE)];
+    expect(inspect(old, [], ROLE)).toMatchObject({ reset: false, botMissing: true });
+    expect(inspect([BASE[1]!, ...members(2)], ids(2))).toMatchObject({
+      reset: false,
+      botMissing: true,
     });
   });
 
@@ -298,10 +308,14 @@ describe('inspectOverwrites', () => {
   it.each([
     ['everything is gone', [], ids(2)],
     ['the @everyone deny is gone', [member(BOT, BOT_ACCESS), ...members(2)], ids(2)],
-    ['the bot is gone', [role(GUILD, 0n, VIEW), ...members(2)], ids(2)],
+    ['the bot is gone and someone else', [role(GUILD, 0n, VIEW), member('u0')], ids(2)],
     ['many people are gone at once', [...BASE, member('u0')], ids(5)],
   ] as [string, Overwrite[], string[]][])('calls it a reset when %s', (_, current, expected) => {
-    expect(inspect(current, expected)).toMatchObject({ reset: true, removed: [] });
+    expect(inspect(current, expected)).toMatchObject({
+      reset: true,
+      botMissing: false,
+      removed: [],
+    });
   });
 
   it('scales "many" with the channel', () => {
