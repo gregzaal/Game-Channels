@@ -54,8 +54,14 @@ export async function expectHealthy(world: World, at: string): Promise<void> {
   expect(sorted(own.map((c) => c.id)), at).toEqual(
     sorted(games.flatMap((g) => g.channelId ?? []).filter((id) => !world.publicChannels.has(id))),
   );
-  const roles = [...guild.roleInfo.keys()];
-  expect(sorted(roles), at).toEqual(sorted(games.flatMap((g) => g.roleId ?? [])));
+  // Besides those of games, only what a person made, or what a channel of the server goes by.
+  const inUse = new Set(games.flatMap((g) => g.roleId ?? []));
+  for (const id of inUse) expect(guild.roleInfo.has(id), at).toBe(true);
+  for (const [id, { name }] of guild.roleInfo) {
+    const shared = [...guild.channels.values()].some((c) => c.overwrites.has(id));
+    expect(name, at).not.toContain('Making a role');
+    if (!name.startsWith('Crew') && !shared) expect(inUse, at).toContain(id);
+  }
   for (const game of games) {
     expect(['active', 'archived', 'removed', 'dormant'], at).toContain(game.state);
     const rows = await repos.memberships.ofGame(game.id);
@@ -120,7 +126,7 @@ const SYNC = new Set([
   'cachedChannel',
   'cachedRoleIds',
   'cachedRoles',
-  'botRolePosition',
+  'isRoleAbove',
   'specialChannels',
   'botPermissions',
   'cooldownMs',
@@ -146,6 +152,8 @@ export class World {
   /** Channels that someone outside could see, at any moment. */
   readonly leaks: string[] = [];
   lookups = 0;
+  /** False while too many channels are being made, in all servers together. */
+  mayCreate = true;
   /** What becomes of the next lookups. */
   lookupFails = false;
   lookupHangs = false;
@@ -257,9 +265,10 @@ export class World {
           await this.afterLookup?.();
           return answer;
         },
-        gate: { allowCreate: () => Promise.resolve({ allowed: true }) },
+        gate: { allowCreate: () => Promise.resolve({ allowed: this.mayCreate }) },
         dispatcher: this.dispatcher,
         onMatchesChanged: () => undefined,
+        report: (kind) => void this.alerts.push(kind),
         logger: this.logger(),
         now: () => this.now(),
         schedule: (ms, fn) => {
@@ -276,6 +285,8 @@ export class World {
 
   flags: Record<string, unknown> = {};
 
+  /** What whoever runs the bot is told. */
+  readonly alerts: string[] = [];
   /** Warnings and errors, which a test without faults should not cause. */
   readonly complaints: string[] = [];
   private logger(): Logger {

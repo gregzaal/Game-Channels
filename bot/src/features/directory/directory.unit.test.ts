@@ -88,6 +88,7 @@ function setup(games: GameSummary[] = [game(1)], w = world()) {
       state: 'on' as const,
       missingPermissions: [],
       creating: 0,
+      unpostedRequests: [],
       problems: [],
     }),
     games: async () => games.map((g) => ({ ...g, members: members.get(g.id)?.size ?? 0 })),

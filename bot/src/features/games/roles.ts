@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   freeRoleSlots,
   PERMISSIONS,
@@ -5,7 +6,6 @@ import {
   planPromotion,
   planRoleBudget,
   roleName,
-  snowflakeTime,
   type GuildGameRow,
   type OperationRow,
   type RoleBudgetGame,
@@ -27,8 +27,11 @@ export const roleProgressSchema = z.object({
   /** Everyone up to this id was looked at for the role. */
   holdersUpTo: z.string().default('0'),
   holdersRecorded: z.boolean().default(false),
-  /** A role may have been created already. Look before creating one. */
-  tried: z.boolean().default(false),
+  /**
+   * What the role is called until it is saved. Nobody else would call one that, so a role
+   * by that name is what an earlier try made.
+   */
+  mark: z.string().nullable().default(null),
 });
 export type RoleProgress = z.output<typeof roleProgressSchema>;
 
@@ -45,6 +48,7 @@ export type RoleTurn =
   | { kind: 'gone' };
 
 const PAGE_END = 'end';
+const MANY = 'For a game with many players';
 
 /**
  * Moves a game's people between entries of their own and a role, one step per turn. Every
@@ -77,6 +81,7 @@ export class RoleWork {
     const { guildId, roleId } = game;
     const channel = await this.look(game);
     if (!channel) return { kind: 'gone' };
+    if (roleId && progress.mark !== null) return this.name(game, roleId, progress);
     const rows = (await memberships.ofGame(game.id)).filter(
       (r) => r.state === 'joining' || r.state === 'joined',
     );
@@ -98,13 +103,19 @@ export class RoleWork {
         await games.update(game.id, { accessMode: step.mode });
         return step.mode === 'role' ? { kind: 'done' } : { kind: 'more', progress };
       case 'create_role': {
-        const role = await this.role(game, progress, save);
+        let { mark } = progress;
+        let role = mark === null ? undefined : await this.lost(guildId, mark);
+        if (role === undefined) {
+          mark = `Making a role ${randomUUID().slice(0, 8)}`;
+          await save({ ...progress, mark });
+          role = await this.make(guildId, mark);
+        }
         if (!role) {
           await games.update(game.id, { accessMode: 'direct' });
           return { kind: 'no_role' };
         }
         await games.update(game.id, { roleId: role, roleBy: 'bot' });
-        return { kind: 'more', progress: { ...progress, tried: false, granted: [] } };
+        return { kind: 'more', progress: { ...progress, mark, granted: [] } };
       }
       case 'edit_channel':
         return this.edit(game, step.change, progress);
@@ -145,32 +156,40 @@ export class RoleWork {
     throw new DiscordRefusedError(result.failure);
   }
 
-  /** Finds the role an earlier try made, or makes one. Undefined when there is no room. */
-  private async role(
+  /** The last step of making a role. */
+  private async name(
     game: GuildGameRow,
+    roleId: string,
     progress: RoleProgress,
-    save: (progress: RoleProgress) => Promise<void>,
-  ): Promise<string | undefined> {
+  ): Promise<RoleTurn> {
     const { discord, games } = this.ctx.deps;
-    const { guildId } = game;
-    const name = roleName(game.name);
-    if (progress.tried) {
-      const list = await discord.listRoles(guildId);
-      if (!list.ok) throw new DiscordRefusedError(list.failure);
-      const taken = new Set((await games.list(guildId)).flatMap((g) => g.roleId ?? []));
-      const lost = list.value.find(
-        (r) =>
-          r.name === name &&
-          !r.managed &&
-          r.permissions === 0n &&
-          !taken.has(r.id) &&
-          snowflakeTime(r.id) >= game.createdAt,
-      );
-      if (lost) return lost.id;
-    } else {
-      await save({ ...progress, tried: true });
+    const result = await discord.renameRole(game.guildId, roleId, roleName(game.name), MANY);
+    if (!result.ok && result.failure.kind !== 'missing') {
+      throw new DiscordRefusedError(result.failure);
     }
-    const made = await discord.createRole(guildId, name, 'For a game with many players');
+    if (!result.ok) await games.update(game.id, { roleId: null });
+    return { kind: 'more', progress: { ...progress, mark: null } };
+  }
+
+  /**
+   * The role that an earlier try made without knowing.
+   *
+   * One that only has the game's name could be a person's. Its holders would see the channel,
+   * and it would be deleted with the game. So when in doubt, another is made.
+   */
+  private async lost(guildId: string, mark: string): Promise<string | undefined> {
+    const { discord } = this.ctx.deps;
+    const list = await discord.listRoles(guildId);
+    if (!list.ok) throw new DiscordRefusedError(list.failure);
+    const found = list.value.find((r) => r.name === mark && !r.managed && r.permissions === 0n);
+    if (!found) return undefined;
+    const holders = await discord.roleHolders(guildId);
+    return holders.ok && holders.value.get(found.id) === 0 ? found.id : undefined;
+  }
+
+  /** Undefined when there is no room. */
+  private async make(guildId: string, mark: string): Promise<string | undefined> {
+    const made = await this.ctx.deps.discord.createRole(guildId, mark, MANY);
     if (made.ok) return made.value.id;
     if (made.failure.kind === 'limit') return undefined;
     throw new DiscordRefusedError(made.failure);
@@ -218,7 +237,7 @@ export class RoleWork {
       case 'edit_channel':
         return this.edit(game, step.change, progress);
       case 'delete_role': {
-        if (game.roleBy === 'bot') {
+        if (game.roleBy === 'bot' && !(await isRoleShared(this.ctx, game))) {
           const result = await discord.deleteRole(guildId, step.roleId, 'No longer needed');
           if (!result.ok && result.failure.kind !== 'forbidden') {
             throw new DiscordRefusedError(result.failure);
@@ -260,6 +279,15 @@ export class RoleWork {
         : `The role for ${place(game)} is above mine, so I can not give it to anyone. I add people to the channel directly instead. You can delete the role.`;
     await this.cards.note(game.guildId, noteView({ text, manageGameId: game.id }));
   }
+}
+
+/** Whether a channel besides the game's own goes by its role, so that it has to stay. */
+export async function isRoleShared(ctx: GamesContext, game: GuildGameRow): Promise<boolean> {
+  const list = await ctx.deps.discord.listChannels(game.guildId);
+  if (!list.ok) throw new DiscordRefusedError(list.failure);
+  return list.value.some(
+    (c) => c.id !== game.channelId && c.overwrites.some((o) => o.id === game.roleId),
+  );
 }
 
 const place = (game: GuildGameRow): string =>

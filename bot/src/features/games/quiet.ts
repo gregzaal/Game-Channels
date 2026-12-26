@@ -12,7 +12,7 @@ import type { Cards } from './cards.js';
 import type { GamesContext } from './context.js';
 import { markOf } from './discordActions.js';
 import type { OperationEngine, StepResult } from './engine.js';
-import type { Lifecycle } from './lifecycle.js';
+import { preArchiveOf, type Lifecycle } from './lifecycle.js';
 import type { Players } from './players.js';
 
 /** Someone brought it back from a report, which promises that it stays. */
@@ -200,6 +200,8 @@ export class Quiet {
       if (!became || (gameIds !== 'all' && !gameIds.includes(id))) continue;
       const game = await games.get(guildId, id);
       if (!game || !isAway(game)) continue;
+      // A person archived it since, so it isn't this report's any more.
+      if (game.state !== 'dormant' && preArchiveOf(game)?.by !== 'quiet') continue;
       const change = { quietSnoozedUntil: FOREVER };
       if (game.state === 'dormant') {
         await games.update(id, change);

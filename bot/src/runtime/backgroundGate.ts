@@ -71,7 +71,7 @@ export class BackgroundGate {
   constructor(private readonly opts: BackgroundGateOptions) {
     this.limit = opts.limit ?? INVALID_REQUEST_LIMIT;
     this.windowMs = opts.windowMs ?? WINDOW_MS;
-    this.now = opts.now ?? Date.now;
+    this.now = opts.now ?? (() => performance.now());
   }
 
   /** Wraps the function a `REST` instance sends requests with. */

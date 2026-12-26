@@ -76,8 +76,8 @@ export class FakeGuild {
   /** Role id to holders. `@everyone` counts as a role and has no list. */
   readonly roles: Map<string, Set<string>>;
   readonly roleInfo = new Map<string, FakeRole>();
-  /** Where the bot's own highest role is. */
-  botRolePosition = 1000;
+  /** Where the bot's own highest role is. As in Discord, new roles share that place. */
+  botRolePosition = 1;
   readonly channels = new Map<string, FakeChannel>();
   readonly threads = new Map<string, FakeThread>();
   maxActiveThreads = 1000;
@@ -130,9 +130,13 @@ export class FakeGuild {
     return id;
   }
 
+  /** Of roles in the same place the oldest is the highest, which the bot's own always is here. */
+  isAboveBot(roleId: string): boolean {
+    return (this.roleInfo.get(roleId)?.position ?? 0) > this.botRolePosition;
+  }
+
   private checkRole(roleId: string): void {
-    const role = this.roleInfo.get(roleId);
-    if (role && (role.managed || role.position >= this.botRolePosition)) {
+    if (this.roleInfo.get(roleId)?.managed || this.isAboveBot(roleId)) {
       throw new DiscordRefusal(50013, 'missing permissions');
     }
   }

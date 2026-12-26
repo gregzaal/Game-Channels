@@ -19,7 +19,9 @@ function connect(budget: RequestBudget, answer: () => Response = () => new Respo
 const busiest = (sent: { at: number }[]): number =>
   Math.max(...sent.map(({ at }) => sent.filter((s) => s.at >= at && s.at < at + 1_000).length));
 
-beforeEach(() => void vi.useFakeTimers());
+beforeEach(
+  () => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] }),
+);
 afterEach(() => void vi.useRealTimers());
 
 describe('RequestBudget', () => {
@@ -57,6 +59,60 @@ describe('RequestBudget', () => {
     expect(busiest(sent)).toBe(25);
     await vi.advanceTimersByTimeAsync(10_000);
     expect(busiest(sent)).toBeLessThanOrEqual(25);
+  });
+
+  it.each([1, 2, 50])(
+    'still does a tenth for background work while people use everything (%i processes)',
+    async (processes) => {
+      const budget = new RequestBudget(processes);
+      const { sent, request } = connect(budget);
+      const { limit } = budget;
+      let turns = 0;
+      const again = async (): Promise<void> => {
+        for (;;) {
+          const end = await budget.room(`${turns}`);
+          turns += 1;
+          await request('/background');
+          end();
+        }
+      };
+      void again();
+      for (let second = 0; second < 120; second++) {
+        for (let i = 0; i < limit * 2; i++) void runInteractive(() => request('/person'));
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      const background = sent.filter((s) => s.path === '/background').length;
+      expect(background).toBeGreaterThan(sent.length * 0.05);
+      expect(background).toBeLessThanOrEqual(sent.length * 0.11);
+      expect(busiest(sent)).toBeLessThanOrEqual(limit);
+    },
+  );
+
+  it.each([-3_600_000, 3_600_000])('does not mind the clock being set (%i ms)', async (step) => {
+    const budget = new RequestBudget(50);
+    const { sent, request } = connect(budget);
+    await request('/one');
+    vi.setSystemTime(Date.now() + step);
+    const next = [runInteractive(() => request('/two')), request('/three')];
+    await vi.advanceTimersByTimeAsync(3_000);
+    await Promise.all(next);
+    expect(sent).toHaveLength(3);
+  });
+
+  it('never leaks a place, in whatever order turns end', async () => {
+    const budget = new RequestBudget(10);
+    const ends: (() => void)[] = [];
+    for (let i = 0; i < 200; i++) void budget.room(`${i % 30}`).then((end) => ends.push(end));
+    for (let i = 0; i < 300; i++) {
+      await vi.advanceTimersByTimeAsync((i * 37) % 700);
+      const [end] = ends.splice((i * 7) % Math.max(1, ends.length), 1);
+      end?.();
+    }
+    await vi.advanceTimersByTimeAsync(10_000);
+    let entered = 0;
+    for (let i = 0; i < budget.background; i++) void budget.room(`x${i}`).then(() => entered++);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(entered).toBe(budget.background);
   });
 
   it('never holds an answer to an interaction', async () => {

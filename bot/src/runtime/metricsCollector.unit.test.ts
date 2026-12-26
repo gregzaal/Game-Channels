@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { METRICS, RUNTIME_FLAGS, hourBucket, type MetricWrite } from '@game-channels/core';
 import { MetricsCollector, type MetricsCollectorDeps } from './metricsCollector.js';
 import { fakeLogger } from './testUtils.js';
+import type { Fleet } from '@game-channels/core';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 const NOW = new Date('2026-08-19T13:20:00Z');
 
@@ -69,7 +72,7 @@ function harness(overrides: Partial<MetricsCollectorDeps> = {}): Harness {
     flags: {
       getAll: async () => state.flags,
     } as unknown as MetricsCollectorDeps['flags'],
-    fleet: 'beta',
+    fleet: OTHER_FLEET,
     instanceId: 'i-1',
     logger: fakeLogger(),
     sample: () => ({
@@ -391,7 +394,7 @@ describe('MetricsCollector', () => {
         .flat()
         .filter((w: { metric: string }) => w.metric.startsWith('gateway.'));
       expect(rows).toHaveLength(4);
-      expect(rows.every((r: { instance: string }) => r.instance === '')).toBe(true);
+      expect(rows.every((r: { instance?: string }) => r.instance === '')).toBe(true);
       expect(
         rows.find((r: { metric: string }) => r.metric === METRICS.GATEWAY_SESSION_USED)?.value,
       ).toBe(40);

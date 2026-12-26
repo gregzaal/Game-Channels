@@ -28,7 +28,7 @@ import type { PermissionCheck } from './permissions.js';
 import type { Placement } from './placement.js';
 import type { Players } from './players.js';
 import type { Suggestions } from './suggestions.js';
-import { roleProgressSchema, type RoleWork } from './roles.js';
+import { isRoleShared, roleProgressSchema, type RoleWork } from './roles.js';
 import type { Threads } from './threads.js';
 
 const GATE_MS = 15_000;
@@ -102,6 +102,16 @@ export class Lifecycle {
     const { change, payload, ...rest } = input;
     const op = this.operation(game, 'restore', 'open', { ...rest, ...payload });
     return this.go(game, ['archived', 'archiving'], { ...change, state: 'restoring' }, [op]);
+  }
+
+  /** From now on nothing leads to the game. Its channel and role go next. */
+  async startDelete(game: GameKey): Promise<void> {
+    const { games, onMatchesChanged } = this.ctx.deps;
+    const op = this.operation(game, 'delete', 'delete', {}, `delete:${game.id}`);
+    await games.startDelete(game.id, op);
+    onMatchesChanged(game.guildId);
+    this.ctx.changed(game.guildId);
+    this.engine.wake(game.guildId);
   }
 
   operation(
@@ -474,7 +484,7 @@ export class ArchiveChannel extends Mover {
     const { games } = ctx.deps;
     const game = await this.gameOf(op);
     if (game?.state !== 'archiving') return;
-    if (archiveSchema.parse(op.payload).locked) {
+    if (happened(op, 'locked')) {
       // Nobody can write in it, so it is an archive that only stands in the wrong place.
       await games.update(game.id, { state: 'archived', archivedAt: ctx.now() });
     } else {
@@ -488,6 +498,10 @@ export class ArchiveChannel extends Mover {
     ctx.changed(op.guildId);
   }
 }
+
+/** What a payload says happened. It may be one that nobody can read. */
+const happened = (op: OperationRow, what: string): boolean =>
+  (op.payload as Record<string, unknown> | null)?.[what] === true;
 
 const advice = (reason: string, again: string): string =>
   reason === 'forbidden'
@@ -602,6 +616,11 @@ export class RestoreChannel extends Mover {
   }
 
   private async finish(game: GuildGameRow, payload: RestorePayload): Promise<StepResult> {
+    await this.reopened(game);
+    return { kind: 'next', step: 'after', payload };
+  }
+
+  private async reopened(game: GuildGameRow): Promise<void> {
     await this.d.ctx.deps.games.update(game.id, {
       state: 'active',
       parentId: game.parentId,
@@ -609,7 +628,6 @@ export class RestoreChannel extends Mover {
       archivedAt: null,
       keepArchive: false,
     });
-    return { kind: 'next', step: 'after', payload };
   }
 
   private async after(game: GuildGameRow, payload: RestorePayload): Promise<StepResult> {
@@ -660,10 +678,9 @@ export class RestoreChannel extends Mover {
     const { ctx, cards } = this.d;
     const game = await this.gameOf(op);
     if (game?.state !== 'restoring') return;
-    const payload = restoreSchema.parse(op.payload);
-    if (payload.opened) {
+    if (happened(op, 'opened')) {
       // People can use it, and only its place is wrong. The daily pass moves it.
-      await this.finish(game, payload);
+      await this.reopened(game);
     } else {
       await cards.problem({
         guildId: op.guildId,
@@ -726,7 +743,7 @@ export class DeleteGame implements OperationRunner {
 /** Deletes the bot's role for a game that is over. One it may not delete is left alone. */
 export async function deleteRole(ctx: GamesContext, game: GuildGameRow): Promise<void> {
   const { discord, logger } = ctx.deps;
-  if (!game.roleId || game.roleBy !== 'bot') return;
+  if (!game.roleId || game.roleBy !== 'bot' || (await isRoleShared(ctx, game))) return;
   const result = await discord.deleteRole(game.guildId, game.roleId, 'Its game is gone');
   if (result.ok || result.failure.kind === 'missing') return;
   logger.info({ guildId: game.guildId, failure: result.failure }, 'left a role behind');
@@ -740,15 +757,24 @@ export const mergeSchema = z.object({
   plan: z.object({ join: people, markLeft: people }).default({ join: [], markLeft: [] }),
   /** The merge archived it, so Undo brings it back. */
   archived: z.boolean().default(false),
+  /** What becomes of its channel. */
+  old: z.enum(['archive', 'delete']).default('archive'),
   undone: z.boolean().default(false),
   /** People to forget once they are off the other game again. */
   forget: z.array(z.string()).default([]),
 });
 
-/** `merge`: lets the people of one game into the other. `undo` takes them out again. */
+/**
+ * `merge`: lets the people of one game into the other. `undo` takes them out again.
+ *
+ * The merged channel is only deleted when all of them are in. Otherwise it is archived.
+ */
 export class MergeGames implements OperationRunner {
   constructor(
-    private readonly d: Pick<LifecycleDeps, 'ctx' | 'cards' | 'permissions' | 'access'>,
+    private readonly d: Pick<
+      LifecycleDeps,
+      'ctx' | 'cards' | 'permissions' | 'access' | 'lifecycle'
+    >,
   ) {}
 
   async run(op: OperationRow): Promise<StepResult> {
@@ -757,6 +783,7 @@ export class MergeGames implements OperationRunner {
     const payload = mergeSchema.parse(op.payload);
     const into = await games.get(op.guildId, payload.intoId);
     if (!into || !['active', 'archived'].includes(into.state)) {
+      await this.keep(op);
       return { kind: 'cancelled', reason: 'the other game has no channel' };
     }
     const hold = await permissions.hold(op.guildId);
@@ -769,12 +796,42 @@ export class MergeGames implements OperationRunner {
       await cards.full(into);
     }
     if (op.step === 'undo') await memberships.forgetLeft(into.id, payload.forget);
+    else await this.close(op, into);
     ctx.changed(op.guildId);
     return { kind: 'done' };
   }
 
+  /** What becomes of the merged channel, once everyone who fits is in the other one. */
+  private async close(op: OperationRow, into: GuildGameRow): Promise<void> {
+    const { ctx, cards, lifecycle } = this.d;
+    const { games, memberships } = ctx.deps;
+    const { plan, old } = mergeSchema.parse(op.payload);
+    const from = op.guildGameId && (await games.get(op.guildId, op.guildGameId));
+    if (!from || from.state === 'removed') return;
+    const moved = new Set(plan.join.map((p) => p.userId));
+    const left = (await memberships.ofGame(into.id))
+      .filter((r) => r.state === 'joining' && moved.has(r.userId))
+      .map((r) => r.userId);
+    if (left.length === 0) {
+      if (old === 'delete') await lifecycle.startDelete(from);
+      return;
+    }
+    await this.keep(op);
+    const text = noteCopy.leftBehind(placeOf(into) ?? '', placeOf(from) ?? '', left, old);
+    await cards.note(op.guildId, noteView({ text, manageGameId: into.id }));
+  }
+
+  /** Archives a channel that was to be deleted, because someone may have nothing else. */
+  private async keep(op: OperationRow): Promise<void> {
+    const { ctx, lifecycle } = this.d;
+    if ((op.payload as { old?: unknown } | null)?.old !== 'delete') return;
+    const from = op.guildGameId && (await ctx.deps.games.get(op.guildId, op.guildGameId));
+    if (from) await lifecycle.archive(from, { by: 'person', payload: { merged: true } });
+  }
+
   /** The people are recorded, so the reconciler goes on by itself. */
   async onFailed(op: OperationRow, reason: string): Promise<void> {
+    if (op.step !== 'undo') await this.keep(op);
     this.d.ctx.deps.logger.error({ guildId: op.guildId, reason }, 'could not finish a merge');
   }
 }

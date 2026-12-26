@@ -193,7 +193,7 @@ describe('stopping anywhere while a request is made or answered', () => {
           if ((await card(world)).state === 'open') await answer(world, 'later');
           expect((await ask(world, 1)).result, at).toBe('wait');
           const { id } = await card(world);
-          await world.act((g) => g.undoSuggestion(GUILD, id, ADMIN));
+          await world.act((g) => g.undoSuggestion(GUILD, id));
           expect((await ask(world, 1)).result, at).toBe('again');
           // Counted once, so the next one is the first again.
           expect(await answer(world, 'later'), at).toMatchObject({

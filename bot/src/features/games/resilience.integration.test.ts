@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RUNTIME_FLAGS, type Database } from '@game-channels/core';
+import { RUNTIME_FLAGS, utcDay, type Database } from '@game-channels/core';
 import { outage } from '../../test/fakeDiscord.js';
 import { startPostgres, type PgTestEnv } from '../../test/pgContainer.js';
 import { GUILD, World } from './testUtils.js';
@@ -97,7 +97,119 @@ describe('games when things go wrong', () => {
     expect(days).toEqual([GUILD]);
   });
 
+  it('does not keep members out once the database is back', async () => {
+    await withGames(1);
+    const { games, memberships } = world.repos;
+    const real = [games.list, memberships.get] as const;
+    const away = (): Promise<never> =>
+      Promise.reject(new Error('Connection terminated unexpectedly'));
+    Object.assign(games, { list: away });
+    Object.assign(memberships, { get: away });
+    for (const p of world.people(8, 30)) await world.plays([p]);
+    for (let i = 0; i < 6; i++) await world.join(world.person(60)).catch(() => undefined);
+    await world.games.settled();
+    Object.assign(games, { list: real[0] });
+    Object.assign(memberships, { get: real[1] });
+    expect(await world.join(world.person(60))).toMatchObject({ result: 'joined' });
+  });
+
+  it.each(['archiving', 'restoring', 'creating'] as const)(
+    'ends an operation nobody can read, and goes on with the next (%s)',
+    async (state) => {
+      await withGames(2);
+      world.flags = { [RUNTIME_FLAGS.HOLD]: true };
+      await world.advance(MINUTE);
+      const kind = { archiving: 'archive', restoring: 'restore', creating: 'create' } as const;
+      await world.repos.games.update(1, { state });
+      await world.repos.operations.add([
+        {
+          guildId: GUILD,
+          guildGameId: 1,
+          kind: kind[state],
+          step: 'begin',
+          payload: { by: 'nonsense', at: 'x' },
+          idempotencyKey: 'broken',
+          createdAt: new Date(0),
+        },
+      ]);
+      await world.act((g) => g.archive(GUILD, 2));
+      world.flags = {};
+      await world.advance(10 * MINUTE);
+      expect(await world.repos.operations.running(GUILD)).toEqual([]);
+      expect((await world.game(2)).state).toBe('archived');
+      expect((await world.games.status(GUILD)).problems).toHaveLength(1);
+      expect(world.alerts).toEqual(['operation.failed']);
+      await world.advance(24 * 60 * MINUTE);
+      await world.daily();
+      // One that was archived stays so, and an admin can try again.
+      const ends = state === 'restoring' ? 'archived' : 'active';
+      expect((await world.game(1)).state).toBe(ends);
+      expect(world.viewers('game-000')).toHaveLength(4);
+    },
+  );
+
   describe('someone who comes back to the server', () => {
+    /** They leave, come back and act, all while something long is under way. */
+    const returns = async <T>(userId: string, act: () => Promise<T>): Promise<T> => {
+      let free = (): void => undefined;
+      const long = new Promise<void>((resolve) => (free = resolve));
+      void world.dispatcher.dispatch(GUILD, 'long', () => long);
+      world.guild.people.delete(userId);
+      world.games.onMemberLeft(GUILD, userId);
+      world.guild.people.add(userId);
+      await pause(20);
+      const answer = act();
+      free();
+      const done = await answer;
+      await world.advance(MINUTE);
+      await world.daily();
+      return done;
+    };
+
+    it('gets what they join before their leaving was looked at, and nothing else', async () => {
+      await withGames(3);
+      const p = world.person(1);
+      expect(await returns(p, () => world.join(p, 1))).toMatchObject({ result: 'joined' });
+      expect(world.viewers('game-000')).toContain(p);
+      expect(world.viewers('game-001')).not.toContain(p);
+      expect(world.viewers('game-002')).not.toContain(p);
+    });
+
+    it('stays out of what they leave then, although they play it', async () => {
+      await withGames(1);
+      const p = world.person(1);
+      await returns(p, () => world.leave(p, 1));
+      await world.plays([p]);
+      await world.advance(MINUTE);
+      expect(world.viewers('game-000')).not.toContain(p);
+    });
+
+    it('keeps a request they make then', async () => {
+      world = await World.create(db, { games: names(1) });
+      await world.updatesChannel();
+      const p = world.person(1);
+      const asked = await returns(p, () =>
+        world.act((g) => g.ask({ guildId: GUILD, userId: p }, { catalogueId: 1, name: 'x' })),
+      );
+      expect(asked).toMatchObject({ result: 'sent' });
+      expect(await world.repos.requests.somePeople(GUILD, utcDay(world.now()), 10)).toEqual([p]);
+    });
+
+    it('is taken off although the database was away when they left', async () => {
+      await withGames(1);
+      const p = world.person(1);
+      const { memberships } = world.repos;
+      const real = memberships.ofPerson;
+      Object.assign(memberships, {
+        ofPerson: () => Promise.reject(new Error('Connection terminated unexpectedly')),
+      });
+      world.games.onMemberLeft(GUILD, p);
+      await world.games.settled();
+      Object.assign(memberships, { ofPerson: real });
+      await world.advance(2 * MINUTE);
+      expect(world.viewers('game-000')).not.toContain(p);
+    });
+
     it('keeps what they joined, although taking them off had failed', async () => {
       await withGames(1);
       const [name, who] = [world.texts()[0]!.name, world.person(1)];
@@ -264,10 +376,12 @@ describe('games when things go wrong', () => {
     };
     const seen = Array.from({ length: 10 }, (_, i) => world.plays([player], i + 1));
     await Promise.all(seen);
+    // On a busy machine some are over by now, which says nothing about how long this one waits.
+    const before = order.length;
     await world.join(one);
     await world.games.settled();
     expect(order.filter((who) => who === 'player')).toHaveLength(10);
-    expect(order.indexOf('one')).toBeLessThan(4);
+    expect(order.indexOf('one') - before).toBeLessThan(4);
   });
 
   it('asks only for games with something left to do', async () => {

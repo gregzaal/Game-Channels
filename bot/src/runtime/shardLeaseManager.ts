@@ -49,13 +49,19 @@ export interface ShardLeaseManagerOptions {
    * only trace is one log line on a fleet running at info.
    */
   report?: (kind: string, message: string, context: Record<string, unknown>) => void;
-  /** Injectable clock for tests. */
+  /** Injectable clocks for tests: the time of day, and one that never goes back. */
   now?: () => number;
+  steady?: () => number;
   /** Injectable interval scheduler for tests. */
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
   /** Injectable sleep for tests (defaults to a real timer). */
   sleep?: (ms: number) => Promise<void>;
+}
+
+interface Moment {
+  wall: number;
+  steady: number;
 }
 
 /** What the rest of the bot asks about the shards this process holds. */
@@ -94,12 +100,13 @@ export class ShardLeaseManager implements ShardHolder {
     | ((kind: string, message: string, context: Record<string, unknown>) => void)
     | undefined;
   private readonly now: () => number;
+  private readonly steady: () => number;
   private readonly setIntervalFn: typeof setInterval;
   private readonly clearIntervalFn: typeof clearInterval;
   private readonly sleepFn: (ms: number) => Promise<void>;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private owned = new Set<number>();
-  private lastHeartbeatOkAt: number | null = null;
+  private lastHeartbeatOkAt: Moment | null = null;
   private consecutiveHeartbeatFailures = 0;
   /**
    * When this instance last successfully claimed, which is proof of ownership in
@@ -107,7 +114,7 @@ export class ShardLeaseManager implements ShardHolder {
    * claimed but not yet beaten looks unproven and refuses to serve for its first
    * heartbeat interval.
    */
-  private claimedAt: number | null = null;
+  private claimedAt: Moment | null = null;
   /** Set for good once a lease is gone. The process then ends, and nothing may change. */
   private lost = false;
   /** So the stand-aside is reported once per episode, not once per beat. */
@@ -126,6 +133,7 @@ export class ShardLeaseManager implements ShardHolder {
     this.onLeaseLost = options.onLeaseLost;
     this.report = options.report;
     this.now = options.now ?? (() => Date.now());
+    this.steady = options.steady ?? (() => performance.now());
     this.setIntervalFn = options.setInterval ?? setInterval;
     this.clearIntervalFn = options.clearInterval ?? clearInterval;
     this.sleepFn = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -159,7 +167,7 @@ export class ShardLeaseManager implements ShardHolder {
 
   /** Whether a change sent to Discord now is sure to arrive while the leases are held. */
   mayChange(): boolean {
-    return !this.lost && this.leasesProven(this.now() + REQUEST_MS);
+    return !this.lost && this.leasesProven(REQUEST_MS);
   }
 
   /**
@@ -184,13 +192,27 @@ export class ShardLeaseManager implements ShardHolder {
    * migrations, burn the orchestrator's restart retries, and leave nothing running when
    * the database came back. Standing aside is recoverable, and during a database
    * outage there is nothing to serve anyway.
+   *
+   * @param marginMs how much longer it has to last
    */
-  leasesProven(now = this.now()): boolean {
+  leasesProven(marginMs = 0): boolean {
     if (this.owned.size === 0) return false;
     // Never heartbeated since the claim: the claim itself is the proof, and it
     // is only as old as this process.
     const since = this.lastHeartbeatOkAt ?? this.claimedAt;
-    return since !== null && now - since <= this.leaseTtlMs;
+    return since !== null && this.since(since) + marginMs <= this.leaseTtlMs;
+  }
+
+  private moment(): Moment {
+    return { wall: this.now(), steady: this.steady() };
+  }
+
+  /**
+   * How long ago that was, by whichever clock says longer. The time of day can be set back,
+   * and on Linux the steady clock stands still while the computer sleeps.
+   */
+  private since(then: Moment): number {
+    return Math.max(this.now() - then.wall, this.steady() - then.steady);
   }
 
   /**
@@ -203,7 +225,7 @@ export class ShardLeaseManager implements ShardHolder {
    */
   get heartbeatHealth(): { lastOkAt: number | null; consecutiveFailures: number } {
     return {
-      lastOkAt: this.lastHeartbeatOkAt,
+      lastOkAt: this.lastHeartbeatOkAt?.wall ?? null,
       consecutiveFailures: this.consecutiveHeartbeatFailures,
     };
   }
@@ -211,7 +233,7 @@ export class ShardLeaseManager implements ShardHolder {
   /** Claims this instance's share (up to its cap) in a single pass. */
   async claim(): Promise<number[]> {
     // From before the query, as for a heartbeat.
-    const startedAt = this.now();
+    const startedAt = this.moment();
     const claimed = await this.repo.claimAvailable(
       this.instanceId,
       this.totalShards,
@@ -236,8 +258,8 @@ export class ShardLeaseManager implements ShardHolder {
    */
   async claimWithRetry(): Promise<number[]> {
     let claimed = await this.claimFirst();
-    const deadline = this.now() + this.claimRetryWindowMs;
-    while (claimed.length < this.maxShards && this.now() < deadline) {
+    const startedAt = this.moment();
+    while (claimed.length < this.maxShards && this.since(startedAt) < this.claimRetryWindowMs) {
       await this.sleepFn(this.claimRetryIntervalMs);
       const before = claimed.length;
       claimed = await this.claim();
@@ -319,7 +341,7 @@ export class ShardLeaseManager implements ShardHolder {
      * error is however long the round trip took, which is exactly the quantity
      * that grows in the incident this guard exists for.
      */
-    const startedAt = this.now();
+    const startedAt = this.moment();
     try {
       // Filtered to what we currently believe we own — see the repo method's
       // own doc for why an unfiltered heartbeat would let a stale claim on a
@@ -332,7 +354,9 @@ export class ShardLeaseManager implements ShardHolder {
        * one direction that turns a healthy instance into an unproven one and
        * stops it serving. Keep the newest proof we have.
        */
-      this.lastHeartbeatOkAt = Math.max(this.lastHeartbeatOkAt ?? startedAt, startedAt);
+      if (startedAt.steady >= (this.lastHeartbeatOkAt?.steady ?? -Infinity)) {
+        this.lastHeartbeatOkAt = startedAt;
+      }
       this.consecutiveHeartbeatFailures = 0;
       if (this.standingAside) {
         this.standingAside = false;

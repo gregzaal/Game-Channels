@@ -1,4 +1,11 @@
-import { DiscordAPIError, PermissionFlagsBits, REST, RESTEvents, type Client } from 'discord.js';
+import {
+  Client,
+  DiscordAPIError,
+  PermissionFlagsBits,
+  RateLimitError,
+  REST,
+  RESTEvents,
+} from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { INVITE_PERMISSIONS } from '../../discord/permissions.js';
 import {
@@ -138,5 +145,54 @@ describe('RestDiscordActions', () => {
     expect(discord.cooldownMs('1')).toBeGreaterThan(8000);
     expect(discord.cooldownMs('1')).toBeLessThanOrEqual(8500);
     expect(discord.cooldownMs('9')).toBe(0);
+  });
+
+  it.each([
+    // As Discord answered on 2026-12-26, after 250 new roles in two days.
+    ['a used up limit', { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset-after': '172486' }],
+    ['a limit of its own', { 'x-ratelimit-remaining': '4', 'x-ratelimit-reset-after': '5' }],
+  ])('does not wait two days for %s', async (_, limits) => {
+    let requests = 0;
+    const rest = new REST({
+      makeRequest: () => {
+        requests += 1;
+        const headers = {
+          'content-type': 'application/json',
+          'retry-after': '172486',
+          'x-ratelimit-limit': '250',
+          'x-ratelimit-bucket': 'abc',
+          ...limits,
+        };
+        const body = JSON.stringify({ message: 'You are being rate limited.', retry_after: 376 });
+        return Promise.resolve(new Response(body, { status: 429, headers }) as never);
+      },
+    });
+    const discord = new RestDiscordActions({ rest, token: 'x' } as unknown as Client);
+    const noRoom = { ok: false, failure: { kind: 'limit', limit: 'roles' } };
+    expect(await discord.createRole('1', 'x', 'y')).toEqual(noRoom);
+    await expect(discord.getChannel('1', '2')).rejects.toBeInstanceOf(RateLimitError);
+    await expect(discord.editChannel('1', '2', { name: 'x' }, 'y')).rejects.toBeInstanceOf(
+      RateLimitError,
+    );
+    expect(requests).toBe(3);
+  });
+
+  it('sees that a role made after its own is below it, in the same place', () => {
+    const client = new Client({ intents: [] });
+    client.user = { id: '7' } as never;
+    const role = (id: string, position: number) => ({ id, name: id, position, permissions: '0' });
+    const guilds = client.guilds as unknown as { _add(data: object): unknown };
+    // As Discord sends a server where the bot made a role. Its own is 20.
+    guilds._add({
+      id: '1',
+      channels: [],
+      roles: [role('1', 0), role('10', 1), role('20', 1), role('30', 1), role('40', 2)],
+      members: [{ user: { id: '7', username: 'x' }, roles: ['20'] }],
+    });
+    const discord = new RestDiscordActions(client);
+    const above = ['1', '10', '20', '30', '40'].map((id) => discord.isRoleAbove('1', id));
+    expect(above).toEqual([false, true, true, false, true]);
+    expect(discord.isRoleAbove('1', '50')).toBeNull();
+    expect(discord.isRoleAbove('2', '10')).toBeNull();
   });
 });

@@ -11,8 +11,10 @@ import {
   suggestCopy,
   suggestDoneView,
 } from '../../ui/views/updates.js';
+import { manageCopy } from '../../ui/views/manageGame.js';
 import { requestCopy, requestView } from '../../ui/views/requests.js';
 import { guardAll, idFrom, say, type ManageDeps } from './shared.js';
+import type { GameRef } from '../games/service.js';
 import type { SuggestionResult } from './types.js';
 
 const ANSWERED = 'Someone has already answered this.';
@@ -26,7 +28,7 @@ const button = (run: Press): Handler<ButtonInteraction> => ({
 /** The card as it looks once a suggestion is answered. */
 function answered(
   updateId: number,
-  result: Exclude<SuggestionResult, { result: 'already_resolved' | 'failed' }>,
+  result: Exclude<SuggestionResult, { result: 'already_resolved' | 'failed' | 'no_room' }>,
   userId: string,
 ) {
   const done = (content: string, undo: boolean, manageGameId?: number) =>
@@ -69,6 +71,9 @@ function answered(
   }
 }
 
+const noRoom = ({ into, people, room }: { into: GameRef; people: number; room: number }): string =>
+  manageCopy.noRoom(into.channelId, people, room);
+
 const failed = (name: string): string =>
   `I could not do that for **${mdName(name)}** just now. Try again in a moment.`;
 
@@ -82,6 +87,7 @@ export function cardFeatures(deps: ManageDeps): Feature[] {
       // The card already says what the other person chose.
       if (result.result === 'already_resolved') return respond.reply(say(ANSWERED));
       if (result.result === 'failed') return respond.reply(say(failed(result.name)));
+      if (result.result === 'no_room') return respond.reply(say(noRoom(result)));
       await respond.update(answered(updateId, result, userId));
     });
 
@@ -132,6 +138,7 @@ export function cardFeatures(deps: ManageDeps): Feature[] {
           );
           if (result.result === 'already_resolved') return respond.reply(say(ANSWERED));
           if (result.result === 'failed') return respond.reply(say(failed(result.name)));
+          if (result.result === 'no_room') return respond.reply(say(noRoom(result)));
           await respond.update(answered(updateId, result, userId));
         },
       },

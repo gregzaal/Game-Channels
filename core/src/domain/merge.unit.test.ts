@@ -56,9 +56,21 @@ describe('planMerge', () => {
 describe('planMergeUndo', () => {
   const applied = planMerge([row('joined', 'a'), row('joined', 'b'), row('left', 'c')], []);
 
+  /** As a merge writes it. */
+  const came = (state: MembershipState, userId: string): MembershipRow => ({
+    userId,
+    state,
+    source: 'admin',
+  });
+
   it('takes back exactly what the merge added', () => {
-    const now = [row('joined', 'a'), row('joining', 'b'), row('left', 'c'), row('joined', 'x')];
+    const now = [came('joined', 'a'), came('joining', 'b'), row('left', 'c'), row('joined', 'x')];
     expect(planMergeUndo(applied, now)).toEqual({ removeAndForget: ['a', 'b'], forget: ['c'] });
+  });
+
+  it('spares whoever joined the other game since', () => {
+    const now = [row('joined', 'a'), came('joined', 'b')];
+    expect(planMergeUndo(applied, now).removeAndForget).toEqual(['b']);
   });
 
   it('respects what people did since', () => {

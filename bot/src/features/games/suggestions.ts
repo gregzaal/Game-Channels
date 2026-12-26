@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { ids } from '../../ui/ids.js';
 import { readyView, requestCopy, requestView, type RequestInput } from '../../ui/views/requests.js';
 import { noteView } from '../../ui/views/updates.js';
-import type { SuggestionResult } from '../manage/types.js';
+import type { ManageService, SuggestionResult } from '../manage/types.js';
 import { placeOf } from './access.js';
 import type { Cards } from './cards.js';
 import type { GamesContext } from './context.js';
@@ -63,8 +63,8 @@ export interface SuggestionsDeps {
   players: Pick<Players, 'add' | 'settleNow'>;
   /** Gives a game a channel, whatever became of it before. */
   make: (input: MakeInput) => Promise<Made>;
-  /** Makes an archived game part of another. False when that can't be done now. */
-  mergeArchived: (from: GuildGameRow, into: GuildGameRow) => Promise<boolean>;
+  /** Makes an archived game part of another. */
+  mergeArchived: (from: GuildGameRow, into: GuildGameRow) => ReturnType<ManageService['merge']>;
 }
 
 /**
@@ -367,7 +367,9 @@ export class Suggestions {
         if (into?.state !== 'active') return { result: 'failed', name };
         if (asked > 0) await updates.savePayload(card.id, { ...payload, asked });
         if (from && isArchive(from)) {
-          if (!(await this.d.mergeArchived(from, into))) return { result: 'failed', name };
+          const merged = await this.d.mergeArchived(from, into);
+          if (merged.result === 'no_room') return { ...merged, name };
+          if (merged.result !== 'merged') return { result: 'failed', name };
         } else if (from?.id !== into.id) {
           await games.addMatch(guildId, into.id, catalogueId);
           onMatchesChanged(guildId);

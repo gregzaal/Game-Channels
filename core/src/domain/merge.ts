@@ -34,7 +34,9 @@ export function planMerge(
     if (known.has(userId)) continue;
     known.add(userId);
     const wasIn = state === 'joined' || state === 'joining';
-    (wasIn ? plan.join : plan.markLeft).push({ userId, source });
+    if (!wasIn) plan.markLeft.push({ userId, source });
+    // `self` is for whoever then joins the game that stays, see {@link planMergeUndo}.
+    else plan.join.push({ userId, source: source === 'self' ? 'admin' : source });
   }
   return plan;
 }
@@ -48,17 +50,17 @@ export interface MergeUndoPlan {
 
 /**
  * Takes back what a merge wrote. Anyone whose row has changed since made that choice
- * themselves, so they are left alone.
+ * themselves, so they are left alone. So is someone who joined the other game since.
  *
  * @param applied the plan as saved with the operation
  * @param now the target game's rows as they are now
  */
 export function planMergeUndo(applied: MergePlan, now: readonly MembershipRow[]): MergeUndoPlan {
-  const rows = new Map(now.map((row) => [row.userId, row.state]));
+  const rows = new Map(now.map((row) => [row.userId, row]));
+  const cameWithIt = (row?: MembershipRow) =>
+    row !== undefined && row.source !== 'self' && ['joined', 'joining'].includes(row.state);
   return {
-    removeAndForget: applied.join
-      .map((p) => p.userId)
-      .filter((id) => rows.get(id) === 'joined' || rows.get(id) === 'joining'),
-    forget: applied.markLeft.map((p) => p.userId).filter((id) => rows.get(id) === 'left'),
+    removeAndForget: applied.join.map((p) => p.userId).filter((id) => cameWithIt(rows.get(id))),
+    forget: applied.markLeft.map((p) => p.userId).filter((id) => rows.get(id)?.state === 'left'),
   };
 }

@@ -45,7 +45,7 @@ describe('RuntimeCreationGate', () => {
   });
 
   it('lets the window slide so creation resumes after it passes', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['performance'] });
     const gate = new RuntimeCreationGate({
       flags: fakeFlags({ [RUNTIME_FLAGS.CREATE_RATE_LIMIT]: 1 }),
       logger: fakeLogger(),

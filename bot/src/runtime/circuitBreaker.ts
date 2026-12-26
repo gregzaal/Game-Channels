@@ -16,7 +16,7 @@ export interface CircuitBreakerOptions {
   failureThreshold?: number;
   /** Cooldown (ms) before an open breaker moves to half-open. */
   cooldownMs?: number;
-  /** Injectable clock for tests. */
+  /** Injectable clock for tests. Not the time of day, which can be set back. */
   now?: () => number;
 }
 
@@ -38,7 +38,7 @@ export class CircuitBreaker {
   constructor(options: CircuitBreakerOptions = {}) {
     this.failureThreshold = options.failureThreshold ?? 5;
     this.cooldownMs = options.cooldownMs ?? 30_000;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
   }
 
   getState(): CircuitState {

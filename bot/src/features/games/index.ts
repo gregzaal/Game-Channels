@@ -9,6 +9,7 @@ import {
   hasRoomForMember,
   MembershipRepository,
   OperationRepository,
+  PERMISSIONS,
   UpdateRepository,
   type Database,
   type GuildGameRow,
@@ -35,6 +36,7 @@ import {
   MergeGames,
   RestoreChannel,
   WITHOUT_CHANNEL,
+  nameOf,
 } from './lifecycle.js';
 import { Manager } from './manager.js';
 import { PermissionCheck } from './permissions.js';
@@ -199,6 +201,9 @@ export class Games implements GamesService, ManageService {
   private readonly quiet: Quiet;
   private readonly purge: Purge;
   private readonly manager: Manager;
+  private readonly lifecycle: Lifecycle;
+  /** Who left a server, until that is saved. A new entry for each time they leave. */
+  private readonly left = new Map<string, symbol>();
   private readonly runs = new Set<SwitchOnRun>();
   private readonly waitingFor = new Map<
     number,
@@ -208,7 +213,7 @@ export class Games implements GamesService, ManageService {
   constructor(deps: GamesDeps, { guildIds, catalogue, onOperation }: GamesOptions) {
     const ctx = new GamesContext(deps);
     this.ctx = ctx;
-    this.engine = new OperationEngine(ctx);
+    this.engine = new OperationEngine(ctx, (op) => this.abandoned(op));
     this.access = new AccessWriter(ctx);
     this.cards = new Cards(ctx);
     this.permissions = new PermissionCheck(ctx, this.cards);
@@ -220,6 +225,7 @@ export class Games implements GamesService, ManageService {
     const budget = new RoleBudget(ctx, engine, access);
     const threads = new Threads(ctx, engine);
     const lifecycle = new Lifecycle(ctx, engine);
+    this.lifecycle = lifecycle;
     const players = new Players(
       ctx,
       engine,
@@ -239,9 +245,7 @@ export class Games implements GamesService, ManageService {
       lifecycle,
       players,
       make: (input) => this.make(input),
-      mergeArchived: async ({ guildId, id, state }, into) =>
-        state === 'archived' &&
-        (await this.manager.merge(guildId, id, into.id, 'archive')).result === 'merged',
+      mergeArchived: ({ guildId, id }, into) => this.manager.merge(guildId, id, into.id, 'archive'),
     });
     players.suggestions = this.suggestions;
     this.quiet = new Quiet(ctx, engine, cards, lifecycle, players);
@@ -396,10 +400,61 @@ export class Games implements GamesService, ManageService {
 
   /** For `MemberDirectory.onLeft`. */
   onMemberLeft(guildId: string, userId: string): void {
-    void this.ctx.run(guildId, 'requests of someone who left', () =>
-      this.suggestions.someoneLeft(guildId, userId),
+    const key = `${guildId}:${userId}`;
+    const time = Symbol();
+    this.left.set(key, time);
+    const isOpen = (): boolean => this.left.get(key) === time;
+    const save = async (): Promise<void> => {
+      const saved = await this.reconciler.memberLeft(guildId, userId, () =>
+        isOpen() ? this.recordLeft({ guildId, userId }) : Promise.resolve(),
+      );
+      // The database was away, for example.
+      if (!saved && isOpen()) this.ctx.later(60_000, () => void save());
+    };
+    void save();
+  }
+
+  /**
+   * What someone does goes ahead of queued work. So if they left the server before it and that
+   * isn't saved yet, it is saved first, or it would take back what they do now.
+   */
+  private async acts(who: Person): Promise<void> {
+    this.ctx.isHere(who.guildId, who.userId);
+    await this.recordLeft(who);
+  }
+
+  private async recordLeft({ guildId, userId }: Person): Promise<void> {
+    const key = `${guildId}:${userId}`;
+    if (!this.left.has(key)) return;
+    await this.suggestions.someoneLeft(guildId, userId);
+    await this.reconciler.recordLeaver(guildId, userId);
+    this.left.delete(key);
+  }
+
+  /** An operation ended that nothing could end properly, so its game would be stuck. */
+  private async abandoned(op: OperationRow): Promise<void> {
+    const { discord, games } = this.ctx.deps;
+    const { guildId } = op;
+    const game = op.guildGameId === null ? undefined : await games.get(guildId, op.guildGameId);
+    if (!game || !MOVING.includes(game.state)) return;
+    const everyone = discord
+      .cachedChannel(guildId, game.channelId)
+      ?.overwrites.find((o) => o.id === guildId);
+    const isLocked = ((everyone?.deny ?? 0n) & PERMISSIONS.sendMessages) !== 0n;
+    await games.update(
+      game.id,
+      game.state === 'creating'
+        ? { state: 'blocked' }
+        : isLocked
+          ? { state: 'archived', archivedAt: game.archivedAt ?? this.ctx.now() }
+          : { state: 'active', archivedAt: null, preArchive: null },
     );
-    this.reconciler.memberLeft(guildId, userId);
+    this.ctx.changed(guildId);
+    await this.cards.problem({
+      guildId,
+      subject: subjects.game(game.id),
+      text: `Something went wrong while I was changing ${nameOf(game)}, so I stopped. Look at it with /managegame, and try again there if it is not as it should be.`,
+    });
   }
 
   /** Also for a role or a thread. */
@@ -459,7 +514,7 @@ export class Games implements GamesService, ManageService {
   async join(who: Person, gameId: number): Promise<JoinResult> {
     const { games, memberships } = this.ctx.deps;
     const { guildId, userId } = who;
-    this.ctx.isHere(guildId, userId);
+    await this.acts(who);
     const game = await games.get(guildId, gameId);
     if (game && MOVING.includes(game.state)) {
       await memberships.set(guildId, gameId, [userId], 'joining', 'self');
@@ -468,7 +523,13 @@ export class Games implements GamesService, ManageService {
     if (!game || !PRESENT.includes(game.state)) return { result: 'unknown_game' };
 
     const before = await memberships.get(guildId, userId, gameId);
-    if (before?.state === 'joined') return { result: 'already', game: refOf(game) };
+    if (before?.state === 'joined') {
+      // Their own choice from now on, which Undo of a merge goes by.
+      if (before.source !== 'self') {
+        await memberships.set(guildId, gameId, [userId], 'joined', 'self');
+      }
+      return { result: 'already', game: refOf(game) };
+    }
     const { limits } = await this.ctx.policy();
     if (!hasRoomForMember(this.access.entries(game), 'person', limits)) {
       return { result: 'full', name: game.name };
@@ -494,7 +555,7 @@ export class Games implements GamesService, ManageService {
   ): Promise<AskResult> {
     const { games, memberships } = this.ctx.deps;
     const { guildId, userId } = who;
-    this.ctx.isHere(guildId, userId);
+    await this.acts(who);
     if (!(await this.ctx.settings(guildId)).switchedOnAt) return { result: 'off' };
     const clean = cleanGameName(name) ?? `Game ${catalogueId}`;
     const asked = await this.suggestions.ask(who, catalogueId, clean);
@@ -515,6 +576,7 @@ export class Games implements GamesService, ManageService {
   async leave(who: Person, gameId: number): Promise<LeaveResult> {
     const { games, memberships } = this.ctx.deps;
     const { guildId, userId } = who;
+    await this.acts(who);
     const game = await games.get(guildId, gameId);
     if (!game || game.state === 'removed') return { result: 'unknown_game' };
     const ref = { id: game.id, name: game.name };
@@ -561,6 +623,7 @@ export class Games implements GamesService, ManageService {
    */
   async choose(who: Person, choice: { join: number[]; leave: number[] }): Promise<ChooseResult> {
     const { guildId, userId } = who;
+    await this.acts(who);
     const { games, memberships } = this.ctx.deps;
     const result: ChooseResult = { joined: [], left: [], failed: [] };
     let now = 0;
@@ -726,6 +789,7 @@ export class Games implements GamesService, ManageService {
   async addGame(input: AddGameInput): Promise<AddGameResult> {
     const { games, memberships } = this.ctx.deps;
     const { guildId, catalogueId, channelId, roleId, byUserId, onDone } = input;
+    if (byUserId) await this.acts({ guildId, userId: byUserId });
     const existing = await games.matching(guildId, catalogueId);
     const archived = existing?.state === 'archived' || existing?.state === 'archiving';
     if (
@@ -868,12 +932,12 @@ export class Games implements GamesService, ManageService {
   async checkRole(guildId: string, roleId: string): Promise<RoleCheck> {
     const { discord, games } = this.ctx.deps;
     const role = discord.cachedRoles(guildId)?.find((r) => r.id === roleId);
-    const position = discord.botRolePosition(guildId);
+    const above = discord.isRoleAbove(guildId, roleId);
     const no = (reason: string): RoleCheck => ({ result: 'role_unusable', reason });
-    if (!role || position === null) return no('I cannot find that role.');
+    if (!role || above === null) return no('I cannot find that role.');
     if (roleId === guildId) return no('Everyone has that role, so the channel would be public.');
     if (role.managed) return no('That role belongs to a bot or an integration.');
-    if (role.position >= position) {
+    if (above) {
       return no('That role is above mine, so I cannot give it to anyone. Move my role up first.');
     }
     if ((role.permissions & POWERS) !== 0n) {
@@ -917,7 +981,7 @@ export class Games implements GamesService, ManageService {
       return { result: 'started', name };
     }
     if (game.roleId && game.roleBy === 'bot') {
-      await this.manager.startDelete(game);
+      await this.lifecycle.startDelete(game);
     } else {
       await games.remove(id, { neverSuggest: true });
       onMatchesChanged(guildId);

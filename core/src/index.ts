@@ -9,6 +9,7 @@ export * from './domain/metrics.js';
 export * from './domain/settingsCache.js';
 export * from './repositories/guilds.js';
 export * from './repositories/guildFleetPresence.js';
+export * from './repositories/guildPurge.js';
 export * from './repositories/guildMatches.js';
 export * from './repositories/settings.js';
 export * from './repositories/catalogue.js';

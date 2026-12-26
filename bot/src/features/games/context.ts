@@ -52,6 +52,8 @@ export interface GamesDeps {
   mayChange?: () => boolean;
   /** Detection keeps the matches in memory. */
   onMatchesChanged: (guildId: string) => void;
+  /** Alerts whoever runs the bot. */
+  report?: (kind: string, message: string, context: Record<string, unknown>) => void;
   logger: Logger;
   now?: () => Date;
   schedule?: Schedule;
@@ -151,7 +153,8 @@ export class GamesContext {
 
   async policy(): Promise<Policy> {
     const at = this.now().getTime();
-    if (!this.policyCache || at - this.policyCache.at >= POLICY_MS) {
+    // A clock that was set back must not keep a flag from taking effect.
+    if (!this.policyCache || Math.abs(at - this.policyCache.at) >= POLICY_MS) {
       const policy = readPolicy(await this.deps.flags.getAll(), this.deps.logger);
       this.policyCache = { at, policy };
     }
@@ -238,12 +241,12 @@ export class GamesContext {
    * answer. So call it before anything that must not happen twice.
    */
   members(guildId: string, userIds: readonly string[]): ReadonlyMap<string, MemberInfo | null> {
-    const oldest = this.now().getTime() - MEMBER_MS;
+    const now = this.now().getTime();
     const found = new Map<string, MemberInfo | null>();
     const missing: string[] = [];
     for (const userId of userIds) {
       const known = this.known.get(`${guildId}:${userId}`);
-      if (known && known.at >= oldest) found.set(userId, known.member);
+      if (known && Math.abs(now - known.at) <= MEMBER_MS) found.set(userId, known.member);
       else missing.push(userId);
     }
     if (missing.length > 0) throw new MembersNeededError(missing);

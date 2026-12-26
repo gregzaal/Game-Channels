@@ -441,9 +441,9 @@ describe('buildWatchChecks', () => {
      * ratio of 1.75 the estimate is ~1,750 guilds per shard, about 70% of it,
      * which is notice with a deploy cycle of room to act.
      */
-    it('warns, with both numbers, once the ratio says the wall is close', () => {
+    it('warns, with both numbers, once the ratio says the wall is close', async () => {
       const d = deps({ shardHeadroom: () => ({ running: 4, recommended: 8 }) });
-      const raised = find(d, 'shard.headroom').run();
+      const raised = await find(d, 'shard.headroom').run();
       expect(raised).toHaveLength(1);
       expect(raised[0]?.message).toContain('8');
       expect(raised[0]?.message).toContain('4');
@@ -490,9 +490,9 @@ describe('buildWatchChecks', () => {
       expect(find(d, 'memory.headroom').run()).toEqual([]);
     });
 
-    it('warns once the heap is near its ceiling, with both numbers', () => {
+    it('warns once the heap is near its ceiling, with both numbers', async () => {
       const d = deps({ heapUsage: () => ({ usedBytes: mb(1500), limitBytes: mb(1700) }) });
-      const raised = find(d, 'memory.headroom').run();
+      const raised = await find(d, 'memory.headroom').run();
       expect(raised).toHaveLength(1);
       expect(raised[0]?.details).toEqual({ usedMb: 1500, limitMb: 1700 });
     });

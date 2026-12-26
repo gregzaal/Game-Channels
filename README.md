@@ -31,6 +31,10 @@ It only sees games that Discord shows as someone's activity. Members who hide th
 
 The last column is who may use each command by default. You can change who may use a command in your server's Integrations settings.
 
+For `/addgame`, an admin is someone with Manage Channels, or with access to `/setup` or `/managegame` through Integrations. Allowing `/addgame` for a role only lets it ask.
+
+Requests are limited to 3 per person in 24 hours and 10 open ones per server. After "Not now", nobody can ask for that game for a day, and those who asked wait 7 days, doubling each time. To turn requests off, or limit them to a role, restrict `/addgame` in Integrations.
+
 ## What it stores
 
 | Data | How long it is kept |
@@ -40,7 +44,7 @@ The last column is who may use each command by default. You can change who may u
 | Who asked for a channel for a game, and when | 30 days. Also deleted when the person leaves the server. |
 | How often admins said "Not now" to a person's request for a game, and until when they wait | While they are in the server, or until the game gets a channel |
 | A person's choice to turn automatic adding off | While the bot is in the server, then 30 days |
-| Your server's settings, games and channels | While the bot is in the server, then 30 days, so adding it again restores your setup |
+| Your server's name, icon, owner, language, member count, settings, games and channels, and which admin answered a card | While the bot is in the server, then 30 days, so adding it again within that time restores your setup |
 
 - It never stores or logs statuses, rich presence details, party or server names, usernames or message content.
 - If you limit tracking to certain roles, nothing is stored about anyone else unless they join a game themselves.

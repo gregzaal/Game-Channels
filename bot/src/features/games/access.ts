@@ -156,31 +156,10 @@ export class AccessWriter {
   /**
    * Every waiting change of a game. A few go one by one. Where people have entries of their
    * own, more go as one edit of the whole list, read just before.
-   *
-   * @param repair also puts back everything else that keeps the channel private, first, and
-   *   takes View from these people and roles
    */
-  async sync(
-    game: GuildGameRow,
-    options: { repair?: { hide?: string[]; hideRoles?: string[] } } = {},
-  ): Promise<SyncResult> {
-    const rows = (await this.ctx.deps.memberships.ofGame(game.id)).filter(
-      (r) => r.state === 'joining' || r.state === 'leaving',
-    );
+  async sync(game: GuildGameRow): Promise<SyncResult> {
     const byRole = hasRoleAccess(game);
-    if (options.repair && game.accessMode !== 'thread') {
-      const { hide = [], hideRoles = [] } = options.repair;
-      const change = byRole ? { show: [], hide: [] } : waiting(rows);
-      const result = await this.write(game, {
-        showRole: byRole ? game.roleId : null,
-        show: change.show,
-        hide: [...change.hide, ...hide],
-        hideRoles,
-        lock: game.state === 'archived',
-      });
-      if (!result.ok) return result;
-      return { ok: true, more: result.more || (byRole && rows.length > 0) };
-    }
+    const rows = await this.unsettled(game);
     if (rows.length === 0) return { ok: true, more: false };
 
     const oneByOne = byRole || game.accessMode === 'thread' || rows.length <= SINGLE_WRITE_MAX;
@@ -191,6 +170,32 @@ export class AccessWriter {
       if (!result.ok && result.failure.kind !== 'unknown_member') return result;
     }
     return { ok: true, more: false };
+  }
+
+  private async unsettled(game: GuildGameRow): Promise<MembershipRecord[]> {
+    const rows = await this.ctx.deps.memberships.ofGame(game.id);
+    return rows.filter((r) => r.state === 'joining' || r.state === 'leaving');
+  }
+
+  /**
+   * Puts back everything that keeps a channel private and takes View from these people and
+   * roles, together with the waiting changes. Those of a game with a role are left to
+   * {@link sync}, so `more` is only about the channel.
+   */
+  async repair(
+    game: GuildGameRow,
+    { hide = [], hideRoles = [] }: { hide?: string[]; hideRoles?: string[] },
+  ): Promise<SyncResult> {
+    const byRole = hasRoleAccess(game);
+    const change = byRole ? { show: [], hide: [] } : waiting(await this.unsettled(game));
+    const result = await this.write(game, {
+      showRole: byRole ? game.roleId : null,
+      show: change.show,
+      hide: [...change.hide, ...hide],
+      hideRoles,
+      lock: game.state === 'archived',
+    });
+    return result.ok ? { ok: true, more: result.more } : result;
   }
 
   /**

@@ -21,6 +21,8 @@ export interface GuildLifecycleDeps {
    * to the database. This is where reconciling belongs. Must not throw.
    */
   onGuildReady?: (guildId: string, reason: GuildReadyReason) => void;
+  /** Called after the whole server list was compared with the database. */
+  onSynced?: () => void;
 }
 
 /**
@@ -66,11 +68,12 @@ export function registerGuildLifecycle(deps: GuildLifecycleDeps): () => void {
 
   const arrived = async (guild: Guild, reason: GuildReadyReason): Promise<void> => {
     if (!guild.available) return;
+    // First, because the 30-day purge locks this row before it deletes anything.
+    await attempt('record fleet presence', guild.id, () => presence.markPresent(guild.id));
     await record(guild);
     await attempt('clear the removal marker', guild.id, () =>
       guilds.setBotPresence(guild.id, null),
     );
-    await attempt('record fleet presence', guild.id, () => presence.markPresent(guild.id));
     if (!stopped) deps.onGuildReady?.(guild.id, reason);
   };
 
@@ -108,6 +111,7 @@ export function registerGuildLifecycle(deps: GuildLifecycleDeps): () => void {
     if (result.added > 0 || result.removed > 0 || cleared > 0) {
       logger.info({ ...result, cleared }, 'server list reconciled');
     }
+    if (shards) deps.onSynced?.();
   };
   const trySync = (): Promise<void> =>
     sync().catch((err: unknown) => logger.error({ err }, 'server list reconcile failed'));

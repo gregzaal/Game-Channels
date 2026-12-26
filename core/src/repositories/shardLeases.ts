@@ -13,6 +13,13 @@ export const CLAIM_ADVISORY_LOCK = 0x5a7c_0006;
 
 type Executor = Pick<Database, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
 
+/**
+ * The database's clock, for everything that processes on several computers compare. Theirs may
+ * differ, or be set back.
+ */
+const NOW = sql<Date>`clock_timestamp()`;
+const ago = (ms: number) => sql<Date>`clock_timestamp() - ${ms}::float8 * interval '1 ms'`;
+
 /** Another process runs with a different number of shards. */
 export class ShardCountConflictError extends Error {
   constructor(
@@ -83,8 +90,6 @@ export class ShardLeaseRepository {
     leaseTtlMs: number,
     db: Executor = this.db,
   ): Promise<ShardLease | undefined> {
-    const cutoff = new Date(Date.now() - leaseTtlMs);
-    const now = new Date();
     /**
      * Take over only if unowned, owned by us, or the lease has expired.
      *
@@ -96,7 +101,7 @@ export class ShardLeaseRepository {
     const takeover = or(
       isNull(shardLeases.instanceId),
       eq(shardLeases.instanceId, instanceId),
-      lt(shardLeases.heartbeatAt, cutoff),
+      lt(shardLeases.heartbeatAt, ago(leaseTtlMs)),
     );
     if (!takeover) throw new Error('failed to build takeover condition');
     const [row] = await db
@@ -106,17 +111,17 @@ export class ShardLeaseRepository {
         shardId,
         totalShards,
         instanceId,
-        heartbeatAt: now,
-        claimedAt: now,
+        heartbeatAt: NOW,
+        claimedAt: NOW,
       })
       .onConflictDoUpdate({
         target: [shardLeases.fleet, shardLeases.shardId],
         set: {
           instanceId,
           totalShards,
-          heartbeatAt: now,
-          claimedAt: now,
-          updatedAt: now,
+          heartbeatAt: NOW,
+          claimedAt: NOW,
+          updatedAt: NOW,
         },
         setWhere: takeover,
       })
@@ -172,7 +177,7 @@ export class ShardLeaseRepository {
           others,
           isNotNull(shardLeases.instanceId),
           ne(shardLeases.instanceId, instanceId),
-          gte(shardLeases.heartbeatAt, new Date(Date.now() - leaseTtlMs)),
+          gte(shardLeases.heartbeatAt, ago(leaseTtlMs)),
         ),
       )
       .orderBy(shardLeases.heartbeatAt);
@@ -209,10 +214,9 @@ export class ShardLeaseRepository {
    * that row age out and become reclaimable instead.
    */
   async heartbeat(instanceId: string, shardIds: number[]): Promise<number[]> {
-    const now = new Date();
     const updated = await this.db
       .update(shardLeases)
-      .set({ heartbeatAt: now, updatedAt: now })
+      .set({ heartbeatAt: NOW, updatedAt: NOW })
       .where(
         and(
           eq(shardLeases.fleet, this.fleet),
@@ -286,23 +290,27 @@ export class ShardLeaseRepository {
       const lockKey = fleetAdvisoryKey(IDENTIFY_ADVISORY_LOCK, this.fleet, bucket);
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
       const [row] = await tx
-        .select({ lastIdentifyAt: identifyBuckets.lastIdentifyAt })
+        .select({
+          elapsed: sql<
+            number | null
+          >`(extract(epoch FROM clock_timestamp() - ${identifyBuckets.lastIdentifyAt}) * 1000)::float8`,
+        })
         .from(identifyBuckets)
         .where(and(eq(identifyBuckets.fleet, this.fleet), eq(identifyBuckets.bucket, bucket)));
-      const last = row?.lastIdentifyAt?.getTime() ?? 0;
-      const elapsed = Date.now() - last;
-      if (last !== 0 && elapsed < spacingMs) {
+      const elapsed = row?.elapsed ?? Infinity;
+      if (elapsed >= 0 && elapsed < spacingMs) {
         return { ok: false, waitMs: spacingMs - elapsed };
       }
-      const at = new Date();
+      // Below zero, the clock was set back. One more wait, from the time it shows now.
+      const ok = elapsed >= 0;
       await tx
         .insert(identifyBuckets)
-        .values({ fleet: this.fleet, bucket, lastIdentifyAt: at, updatedAt: at })
+        .values({ fleet: this.fleet, bucket, lastIdentifyAt: NOW, updatedAt: NOW })
         .onConflictDoUpdate({
           target: [identifyBuckets.fleet, identifyBuckets.bucket],
-          set: { lastIdentifyAt: at, updatedAt: at },
+          set: { lastIdentifyAt: NOW, updatedAt: NOW },
         });
-      return { ok: true, waitMs: 0 };
+      return ok ? { ok, waitMs: 0 } : { ok, waitMs: spacingMs };
     });
   }
 }

@@ -1,4 +1,6 @@
 import {
+  GuildPurgeRepository,
+  JobRunRepository,
   ActivityRepository,
   Catalogue,
   CatalogueRepository,
@@ -39,6 +41,7 @@ import { PresenceReader } from './gateway/presence.js';
 import { readCommandIds, registerCommands } from './interactions/registerCommands.js';
 import { InteractionRouter } from './interactions/router.js';
 import { RuntimeCreationGate } from './runtime/creationGate.js';
+import { ServerPurge } from './runtime/serverPurge.js';
 import type { GuildDispatcher } from './runtime/dispatcher.js';
 import { NotServingError } from './runtime/leaseGuard.js';
 import type { ShardHolder } from './runtime/shardLeaseManager.js';
@@ -189,6 +192,7 @@ export async function createApp(deps: AppDeps) {
     gate: new RuntimeCreationGate({ flags, logger, leasesProven: () => shards.leasesProven() }),
     dispatcher: { dispatch },
     mayChange: () => shards.mayChange(),
+    report: deps.report,
     onMatchesChanged: (guildId) => matches.invalidate(guildId),
     logger: logger.child({ component: 'games' }),
     onOperation: (kind, ok) => {
@@ -368,6 +372,22 @@ export async function createApp(deps: AppDeps) {
   client.on(Events.GuildDelete, onGuildDelete);
   client.on(Events.ApplicationCommandPermissionsUpdate, onPermissions);
 
+  const heldShards = () =>
+    shards.leasesProven() ? { owned: shards.ownedShards, total: shards.totalShards } : null;
+  let syncedAt: number | null = null;
+  const serverPurge = new ServerPurge({
+    runs: new JobRunRepository(db),
+    servers: new GuildPurgeRepository(db),
+    flags,
+    heldShards,
+    syncedAt: () => syncedAt,
+    isListed: (guildId) => client.guilds.cache.has(guildId),
+    report: deps.report,
+    instanceId: config.instanceId,
+    logger: logger.child({ component: 'purge' }),
+  });
+  serverPurge.start();
+
   /** Nothing new comes in after the first of these, and the last ones end what is under way. */
   const disposers: (() => void | Promise<void>)[] = [
     router.attach(client),
@@ -376,9 +396,9 @@ export async function createApp(deps: AppDeps) {
       guilds: deps.guilds,
       presence: deps.fleetPresence,
       logger,
-      heldShards: () =>
-        shards.leasesProven() ? { owned: shards.ownedShards, total: shards.totalShards } : null,
+      heldShards,
       onGuildReady,
+      onSynced: () => (syncedAt = Date.now()),
     }),
     // The members before the presences, which need to know who is a bot.
     members.attach(client),
@@ -397,6 +417,7 @@ export async function createApp(deps: AppDeps) {
     () => memberParts.stop(),
     games.attach(client),
     () => catalogue.stop(),
+    () => serverPurge.stop(),
   ];
   detector.start();
 

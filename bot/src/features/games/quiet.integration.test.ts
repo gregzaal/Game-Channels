@@ -238,6 +238,44 @@ describe('quiet channels', () => {
     for (const game of [1, 2, 3]) expect((await world.game(game)).state).toBe('active');
   });
 
+  it('leaves alone what an admin archived by hand after the report', async () => {
+    const { world, channelIds } = await made(2);
+    for (const id of channelIds) world.guild.writes(id, world.person(1));
+    await world.advance(62 * DAY);
+    await world.daily();
+    const { id } = await latestReport(world);
+    await world.act((g) => g.restore(GUILD, 1));
+    await world.advance(10 * 60_000);
+    await world.act((g) => g.archive(GUILD, 1));
+    await world.advance(10 * 60_000);
+    await world.act((g) => g.reportBack(GUILD, id, 'all'));
+    await world.advance(10 * 60_000);
+    expect((await world.game(1)).state).toBe('archived');
+    expect((await world.game(2)).state).toBe('active');
+  });
+
+  it('does not go on with a removal that waited while an admin chose otherwise', async () => {
+    const { world, channelId } = await made();
+    await world.advance(62 * DAY);
+    // On hold right after it was planned.
+    const open = world.repos.updates.open.bind(world.repos.updates);
+    world.repos.updates.open = async (...input) => {
+      const result = await open(...input);
+      world.flags = { [RUNTIME_FLAGS.HOLD]: true };
+      return result;
+    };
+    await world.daily();
+    world.repos.updates.open = open;
+    expect((await world.game()).state).toBe('archiving');
+    await world.act((g) => g.restore(GUILD, 1));
+    await world.advance(10 * 60_000);
+    await world.act((g) => g.archive(GUILD, 1));
+    world.flags = {};
+    await world.advance(10 * 60_000);
+    expect(exists(world, channelId)).toBe(true);
+    expect((await world.game()).state).toBe('archived');
+  });
+
   it('knows no report of another server, and none that came to nothing', async () => {
     const { world } = await made();
     await world.advance(62 * DAY);

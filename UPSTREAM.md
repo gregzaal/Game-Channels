@@ -37,7 +37,6 @@ Voice channels and everything built on them, name templates, AI, the support ser
 - `core/src/domain/auth.unit.test.ts`
 - `core/src/domain/settingsCache.unit.test.ts`
 - `core/src/logger.ts`
-- `core/src/repositories/shardLeases.ts`
 - `core/src/test/racing.ts`
 - `core/src/version.ts`
 - `core/tsconfig.json`
@@ -77,23 +76,23 @@ Voice channels and everything built on them, name templates, AI, the support ser
 | `bot/src/ops/health.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/alertScheduler.ts` | Comments only. |
 | `bot/src/runtime/alertScheduler.unit.test.ts` | Comments only. |
-| `bot/src/runtime/circuitBreaker.ts` | Says whether it holds any failures (`isPristine`). |
-| `bot/src/runtime/creationGate.ts` | Own gate type, voice levers cut. |
+| `bot/src/runtime/circuitBreaker.ts` | Says whether it holds any failures (`isPristine`). Measures how long things last with a clock that can't be set back. |
+| `bot/src/runtime/creationGate.ts` | Own gate type, voice levers cut. Measures how long things last with a clock that can't be set back. |
 | `bot/src/runtime/creationGate.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/dispatcher.ts` | Tasks run as background work. Keeps an idle queue whose breaker has counted failures, so a quiet server that always fails still trips. |
 | `bot/src/runtime/dispatcher.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/gatewayLogin.ts` | Comments only. |
 | `bot/src/runtime/gatewayLogin.unit.test.ts` | Comments only. |
-| `bot/src/runtime/gatewaySupervisor.ts` | Comments only. |
+| `bot/src/runtime/gatewaySupervisor.ts` | Measures how long things last with a clock that can't be set back. |
 | `bot/src/runtime/gatewaySupervisor.unit.test.ts` | Comments only. |
-| `bot/src/runtime/guildQueue.ts` | A halted background request does not count towards the breaker. Exposes whether failures are counted. |
-| `bot/src/runtime/guildQueue.unit.test.ts` | Comments only. |
+| `bot/src/runtime/guildQueue.ts` | A halted background request does not count towards the breaker. Exposes whether failures are counted. A database that is away does not count either. One of the waiting tasks runs after ten urgent ones in a row. Measures how long things last with a clock that can't be set back. |
+| `bot/src/runtime/guildQueue.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/idle.ts` | Fence cut. |
 | `bot/src/runtime/idle.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/metricsCollector.integration.test.ts` | Follows the changes above. |
 | `bot/src/runtime/metricsCollector.ts` | Uses `job_runs`, channel metrics instead of room metrics. |
 | `bot/src/runtime/metricsCollector.unit.test.ts` | Follows the changes above. |
-| `bot/src/runtime/shardLeaseManager.ts` | Comments only. |
+| `bot/src/runtime/shardLeaseManager.ts` | Ages a lease by two clocks and believes whichever says longer. |
 | `bot/src/runtime/shardLeaseManager.unit.test.ts` | Follows the changes above. |
 | `bot/src/runtime/shutdown.ts` | Takes a list of disposers. Steps for cut features removed. |
 | `bot/src/runtime/shutdown.unit.test.ts` | Follows the changes above. |
@@ -125,7 +124,7 @@ Voice channels and everything built on them, name templates, AI, the support ser
 | `core/src/domain/metrics.ts` | Metric names for games, memberships and channels. |
 | `core/src/domain/metrics.unit.test.ts` | Follows the changes above. |
 | `core/src/domain/runtimeFlags.ts` | Rewritten list of flags, with the `limits.*` keys and their defaults. |
-| `core/src/domain/settingsCache.ts` | Billing tier cut. |
+| `core/src/domain/settingsCache.ts` | Billing tier cut. Measures how long things last with a clock that can't be set back. |
 | `core/src/domain/wellFormed.ts` | Moved from `core/src/template`. Comments only. |
 | `core/src/domain/wellFormed.unit.test.ts` | Comments only. |
 | `core/src/index.ts` | Exports what exists here. |
@@ -140,7 +139,8 @@ Voice channels and everything built on them, name templates, AI, the support ser
 | `core/src/repositories/opsAudit.ts` | Comments only. |
 | `core/src/repositories/opsRuntime.integration.test.ts` | Follows the changes above. |
 | `core/src/repositories/runtimeFlags.ts` | Cross-fleet read cut. |
-| `core/src/repositories/shardLeases.integration.test.ts` | Comments only. |
+| `core/src/repositories/shardLeases.integration.test.ts` | Follows the changes below. |
+| `core/src/repositories/shardLeases.ts` | Goes by the clock of the database, not of the process. |
 | `core/src/test/minioContainer.ts` | Names. |
 | `core/src/test/pgContainer.ts` | Database name. |
 | `eslint.config.js` | Ignores scratch folders. |

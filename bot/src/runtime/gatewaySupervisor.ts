@@ -127,6 +127,8 @@ export class GatewaySupervisor {
   private ticking = false;
   private lastRefusal: string | null = null;
   private readonly now: () => number;
+  /** For how long something lasted, which setting the time of day must not change. */
+  private readonly steady: () => number;
   private readonly confirmForMs: number;
   private readonly intervalMs: number;
   private readonly setIntervalFn: typeof setInterval;
@@ -134,6 +136,7 @@ export class GatewaySupervisor {
 
   constructor(private readonly deps: GatewaySupervisorDeps) {
     this.now = deps.now ?? (() => Date.now());
+    this.steady = deps.now ?? (() => performance.now());
     this.confirmForMs = deps.confirmForMs ?? CONFIRM_FOR_MS;
     this.intervalMs = deps.intervalMs ?? INTERVAL_MS;
     this.setIntervalFn = deps.setIntervalFn ?? setInterval;
@@ -166,7 +169,7 @@ export class GatewaySupervisor {
     confirmForMs: number;
   } {
     return {
-      downForMs: this.downSince === null ? null : this.now() - this.downSince,
+      downForMs: this.downSince === null ? null : this.steady() - this.downSince,
       restarted: this.restarted,
       lastRefusal: this.lastRefusal,
       confirmForMs: this.confirmForMs,
@@ -198,8 +201,8 @@ export class GatewaySupervisor {
       return;
     }
 
-    this.downSince ??= this.now();
-    if (this.now() - this.downSince < this.confirmForMs) return;
+    this.downSince ??= this.steady();
+    if (this.steady() - this.downSince < this.confirmForMs) return;
     // A restart has been requested, so the process is on its way out. Anything
     // further is noise at best and a second audit row at worst.
     if (this.restarted) return;
@@ -212,7 +215,7 @@ export class GatewaySupervisor {
       return;
     }
 
-    const downForMs = this.now() - this.downSince;
+    const downForMs = this.steady() - this.downSince;
     /**
      * Recorded BEFORE the exit, or the rate limit it feeds never sees it, and
      * AWAITED so that a failure refuses the restart.
@@ -248,8 +251,8 @@ export class GatewaySupervisor {
 
   private reportRefusal(refusal: string): void {
     const last = this.refusalReportedAt;
-    if (last !== null && this.now() - last < REFUSAL_REPORT_INTERVAL_MS) return;
-    this.refusalReportedAt = this.now();
+    if (last !== null && this.steady() - last < REFUSAL_REPORT_INTERVAL_MS) return;
+    this.refusalReportedAt = this.steady();
     this.deps.report('gateway.stuck', 'Gateway is down and this instance did not restart itself', {
       refusal,
       instanceId: this.deps.instanceId,

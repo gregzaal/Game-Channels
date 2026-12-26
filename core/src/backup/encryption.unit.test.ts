@@ -78,7 +78,8 @@ describe('decrypt refuses bad input rather than returning garbage', () => {
   /** One flipped bit anywhere must fail the whole object. That is why GCM. */
   it('rejects a single flipped bit in the ciphertext', async () => {
     const enc = await buffer(Readable.from([randomBytes(4096)]).pipe(encryptStream(KEY)));
-    enc[MAGIC.length + 12 + 100] ^= 0x01;
+    const at = MAGIC.length + 12 + 100;
+    enc[at] = enc[at]! ^ 0x01;
     await expect(buffer(Readable.from([enc]).pipe(decryptStream(KEY)))).rejects.toThrow(
       /failed authentication/,
     );

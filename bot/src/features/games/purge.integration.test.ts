@@ -36,7 +36,7 @@ describe('deleting old archives', () => {
     await world.advance(5 * 60_000);
     for (let id = 1; id <= games; id++) {
       world.guild.writes((await world.game(id)).channelId!, world.person(1));
-      await world.act((g) => g.archive(GUILD, id, ADMIN));
+      await world.act((g) => g.archive(GUILD, id));
       await world.advance(5 * 60_000);
       expect((await world.game(id)).state).toBe('archived');
     }
@@ -171,9 +171,9 @@ describe('deleting old archives', () => {
 
   it('announces an archive anew after it was in use again', async () => {
     const { world, cards, channelId } = await due();
-    await world.act((g) => g.restore(GUILD, 1, ADMIN));
+    await world.act((g) => g.restore(GUILD, 1));
     await world.advance(5 * 60_000);
-    await world.act((g) => g.archive(GUILD, 1, ADMIN));
+    await world.act((g) => g.archive(GUILD, 1));
     await world.advance(5 * 60_000);
     const before = cards().length;
     await world.daily();
@@ -243,7 +243,7 @@ describe('deleting old archives', () => {
   /** What changes in the database or the flags while the operation is at its last look. */
   const decided: [string, (world: World, noticeId: number) => Promise<unknown>][] = [
     ['someone keeps it', (w, id) => w.games.keepArchives(GUILD, id, 'all')],
-    ['someone restores it', (w) => w.games.restore(GUILD, 1, ADMIN)],
+    ['someone restores it', (w) => w.games.restore(GUILD, 1)],
     ['the setting is switched off', (w) => choose(w, null)],
     [
       'the setting is switched off and on',

@@ -14,7 +14,7 @@ import type {
   GuildGameState,
   MatchDisposition,
 } from '../domain/gameTypes.js';
-import type { MergePlan } from '../domain/merge.js';
+import type { MergePlan, MergeUndoPlan } from '../domain/merge.js';
 import { gameSortKey } from '../domain/names.js';
 import { activityWindowStart } from '../domain/thresholds.js';
 import type { NewOperation, OperationRow } from './operations.js';
@@ -170,7 +170,7 @@ export class GuildGameRepository {
   /**
    * Moves a game on to another state, together with the work that does it. Returns
    * undefined and changes nothing when the game has left `from` meanwhile, or when that
-   * work was recorded before.
+   * work was recorded before. Older work that would archive or restore it ends.
    */
   async transition(
     id: number,
@@ -185,9 +185,24 @@ export class GuildGameRepository {
         .where(and(eq(guildGames.id, id), inArray(guildGames.state, [...from])))
         .returning();
       if (!game) throw new Rollback();
+      await this.supersede(tx, id);
       await this.record(tx, work);
       return game;
     });
+  }
+
+  /** Ends work that was to archive or restore a game. It may have waited since long before. */
+  private async supersede(tx: Executor, id: number): Promise<void> {
+    await tx
+      .update(operations)
+      .set({ state: 'cancelled', lastError: 'something newer was chosen', updatedAt: new Date() })
+      .where(
+        and(
+          eq(operations.guildGameId, id),
+          eq(operations.state, 'running'),
+          inArray(operations.kind, ['archive', 'remove_unused', 'restore']),
+        ),
+      );
   }
 
   private async atomically<T>(run: (tx: Executor) => Promise<T>): Promise<T | undefined> {
@@ -377,42 +392,53 @@ export class GuildGameRepository {
     });
   }
 
-  /** Takes {@link merge} back, as far as nobody has changed it since. */
+  /**
+   * Takes {@link merge} back. Its catalogue games return from wherever they lead by now,
+   * except where that would leave a game without any. False, and nothing changes, when none
+   * of them can.
+   */
   async unmerge(input: {
+    guildId: string;
     fromId: number;
-    intoId: number;
     moved: readonly number[];
-    /** People to take off the other game again. */
-    remove: readonly string[];
-    forget: readonly string[];
+    /** Where its people went, and who to take off there again. */
+    others: readonly ({ intoId: number } & MergeUndoPlan)[];
     change: GuildGameChange;
     work: readonly NewOperation[];
-  }): Promise<void> {
-    const { fromId, intoId, moved, remove, forget } = input;
-    await this.db.transaction(async (tx) => {
-      const inThere = (ids: readonly string[]) =>
-        and(eq(memberships.guildGameId, intoId), inArray(memberships.userId, [...ids]));
-      if (moved.length > 0) {
-        await tx
-          .update(guildGameMatches)
-          .set({ guildGameId: fromId })
-          .where(
-            and(
-              eq(guildGameMatches.guildGameId, intoId),
-              inArray(guildGameMatches.gameId, [...moved]),
-            ),
-          );
+  }): Promise<boolean> {
+    const { guildId, fromId, moved, others } = input;
+    const done = await this.atomically(async (tx) => {
+      const rows = await tx
+        .select({ gameId: guildGameMatches.gameId, holder: guildGameMatches.guildGameId })
+        .from(guildGameMatches)
+        .where(eq(guildGameMatches.guildId, guildId));
+      const holders = new Map(rows.map((r) => [r.gameId, r.holder]));
+      const back = moved.filter((id) => {
+        const holder = holders.get(id) ?? null;
+        const isLast = [...holders.values()].filter((h) => h === holder).length === 1;
+        if (holder !== null && holder !== fromId && isLast) return false;
+        holders.set(id, fromId);
+        return true;
+      });
+      if (moved.length > 0 && back.length === 0) throw new Rollback();
+      await this.match(tx, guildId, fromId, back);
+      for (const { intoId, removeAndForget, forget } of others) {
+        const inThere = (ids: readonly string[]) =>
+          and(eq(memberships.guildGameId, intoId), inArray(memberships.userId, [...ids]));
+        if (removeAndForget.length > 0) {
+          await tx.update(memberships).set({ state: 'leaving' }).where(inThere(removeAndForget));
+        }
+        if (forget.length > 0) await tx.delete(memberships).where(inThere(forget));
       }
-      if (remove.length > 0) {
-        await tx.update(memberships).set({ state: 'leaving' }).where(inThere(remove));
-      }
-      if (forget.length > 0) await tx.delete(memberships).where(inThere(forget));
       await tx
         .update(guildGames)
         .set({ ...input.change, updatedAt: new Date() })
         .where(eq(guildGames.id, fromId));
+      await this.supersede(tx, fromId);
       await this.record(tx, input.work);
+      return true;
     });
+    return done ?? false;
   }
 
   /**

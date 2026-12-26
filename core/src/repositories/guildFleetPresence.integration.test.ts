@@ -2,6 +2,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { startPostgres, type PgTestEnv } from '../test/pgContainer.js';
 import { GuildFleetPresenceRepository } from './guildFleetPresence.js';
+import type { Fleet } from '../domain/fleets.js';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 /**
  * Per-fleet guild presence.
@@ -25,7 +28,7 @@ describe('GuildFleetPresenceRepository (integration)', () => {
   beforeAll(async () => {
     env = await startPostgres();
     prod = new GuildFleetPresenceRepository(env.handle.db, 'prod');
-    beta = new GuildFleetPresenceRepository(env.handle.db, 'beta');
+    beta = new GuildFleetPresenceRepository(env.handle.db, OTHER_FLEET);
   }, 300_000);
 
   afterAll(async () => {
@@ -69,10 +72,10 @@ describe('GuildFleetPresenceRepository (integration)', () => {
   it('reports every fleet present in a guild', async () => {
     await prod.markPresent(A);
     await beta.markPresent(A);
-    expect((await prod.presentFleets(A)).sort()).toEqual(['beta', 'prod']);
+    expect((await prod.presentFleets(A)).sort()).toEqual([OTHER_FLEET, 'prod']);
 
     await prod.markRemoved(A);
-    expect(await prod.presentFleets(A)).toEqual(['beta']);
+    expect(await prod.presentFleets(A)).toEqual([OTHER_FLEET]);
   });
 
   it('keeps the fleets independent', async () => {
@@ -105,7 +108,7 @@ describe('GuildFleetPresenceRepository (integration)', () => {
     it('is the LATEST removal, not the earliest, across different fleets', async () => {
       const goldRemovedAt = new Date('2026-08-01T00:00:00.000Z');
       const prodRemovedAt = new Date('2026-08-20T00:00:00.000Z'); // 19 days later
-      const gold = new GuildFleetPresenceRepository(env.handle.db, 'gold');
+      const gold = new GuildFleetPresenceRepository(env.handle.db, 'gold' as Fleet);
 
       await gold.markPresent(A, new Date('2026-07-01T00:00:00.000Z'));
       await gold.markRemoved(A, goldRemovedAt);

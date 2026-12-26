@@ -1,5 +1,6 @@
 import type { Logger } from '@game-channels/core';
 import { BackgroundHaltedError } from './backgroundGate.js';
+import { isDatabaseAway } from './databaseAway.js';
 import { NotServingError } from './leaseGuard.js';
 import { CircuitBreaker, type CircuitBreakerOptions } from './circuitBreaker.js';
 
@@ -64,12 +65,15 @@ export interface GuildQueueOptions {
  */
 export const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000;
 
+const URGENT_IN_A_ROW = 10;
+
 /**
  * A serial, ordered, fault-isolated work queue for a single guild (actor-style).
  *
  * Guarantees:
  * - **Ordering:** tasks run one at a time, FIFO, per guild. Urgent ones go ahead of the others
- *   that wait, so that a person waits for one task at most and not for a backlog.
+ *   that wait, so that a person waits for one task and not for a backlog. After ten urgent
+ *   ones in a row, one of the others gets its turn, or a busy guild's own work would never end.
  * - **Fault isolation:** a thrown task error rejects only that task's promise,
  *   is logged with guild context, and never crashes the process or blocks the
  *   next task.
@@ -83,6 +87,7 @@ export class GuildQueue {
   private readonly tasks: QueuedTask[] = [];
   private readonly onIdle: (() => void) | undefined;
   private readonly onTaskFailure: ((err: unknown) => void) | undefined;
+  private urgentInARow = 0;
   private running = false;
   private inFlight = 0;
   private draining = false;
@@ -101,7 +106,7 @@ export class GuildQueue {
     const configured = options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
     this.taskTimeoutMs = typeof configured === 'function' ? configured : (): number => configured;
     this.onTaskTimeout = options.onTaskTimeout;
-    this.now = options.now ?? Date.now;
+    this.now = options.now ?? (() => performance.now());
   }
 
   /**
@@ -167,7 +172,7 @@ export class GuildQueue {
     this.running = true;
     try {
       let task: QueuedTask | undefined;
-      while ((task = this.tasks.shift())) {
+      while ((task = this.next())) {
         await this.runTask(task);
       }
     } finally {
@@ -176,6 +181,14 @@ export class GuildQueue {
       // grow without bound across every guild ever seen.
       if (this.isIdle) this.onIdle?.();
     }
+  }
+
+  private next(): QueuedTask | undefined {
+    const other =
+      this.urgentInARow >= URGENT_IN_A_ROW ? this.tasks.findIndex((t) => !t.urgent) : -1;
+    const [task] = this.tasks.splice(Math.max(0, other), 1);
+    this.urgentInARow = task?.urgent ? this.urgentInARow + 1 : 0;
+    return task;
   }
 
   private async runTask(task: QueuedTask): Promise<void> {
@@ -250,9 +263,12 @@ export class GuildQueue {
       this.current = null;
       task.resolve(result);
     } catch (err) {
-      // A stop across the whole process says nothing about this guild.
-      if (!(err instanceof BackgroundHaltedError || err instanceof NotServingError))
-        this.breaker.onFailure();
+      // What stops the whole process says nothing about this guild.
+      const everywhere =
+        err instanceof BackgroundHaltedError ||
+        err instanceof NotServingError ||
+        isDatabaseAway(err);
+      if (!everywhere) this.breaker.onFailure();
       this.inFlight = 0;
       this.current = null;
       this.logger.error(

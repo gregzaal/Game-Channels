@@ -36,7 +36,7 @@ describe('suggestions', () => {
     const card = await latest(setup.world);
     const answer = (choice: Parameters<World['games']['resolveSuggestion']>[2], id = card.id) =>
       setup.world.act((g) => g.resolveSuggestion(GUILD, id, choice, ADMIN));
-    const undo = () => setup.world.act((g) => g.undoSuggestion(GUILD, card.id, ADMIN));
+    const undo = () => setup.world.act((g) => g.undoSuggestion(GUILD, card.id));
     return { ...setup, card, answer, undo };
   }
 
@@ -170,7 +170,7 @@ describe('suggestions', () => {
     const { world, answer, card } = await asked();
     await world.act(async (g) => {
       await g.resolveSuggestion(GUILD, card.id, { action: 'create' }, ADMIN);
-      expect(await g.undoSuggestion(GUILD, card.id, ADMIN)).toEqual({ result: 'undone' });
+      expect(await g.undoSuggestion(GUILD, card.id)).toEqual({ result: 'undone' });
     });
     await world.advance(5 * MINUTE);
     expect(world.texts().map((c) => c.name)).toEqual(['updates']);
@@ -225,7 +225,7 @@ describe('suggestions', () => {
     expect(
       await world.games.resolveSuggestion(other, card.id, { action: 'create' }, ADMIN),
     ).toEqual({ result: 'already_resolved' });
-    expect(await world.games.undoSuggestion(other, card.id, ADMIN)).toEqual({ result: 'too_late' });
+    expect(await world.games.undoSuggestion(other, card.id)).toEqual({ result: 'too_late' });
   });
 
   it('asks once, however it is interrupted', async () => {
@@ -278,7 +278,7 @@ describe('suggestions', () => {
 
   it('undoes it completely or not at all, however it is interrupted', async () => {
     let id = 0;
-    const undo = (world: World) => world.act((g) => g.undoSuggestion(GUILD, id, ADMIN));
+    const undo = (world: World) => world.act((g) => g.undoSuggestion(GUILD, id));
     await everywhere(
       async () => {
         const { world, card, answer } = await asked();

@@ -1,9 +1,12 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { ShardCountConflictError, ShardLeaseRepository } from './shardLeases.js';
 import type { PgTestEnv } from '../test/pgContainer.js';
 import { startPostgres } from '../test/pgContainer.js';
 import { identifyBuckets, shardLeases } from '../db/schema.js';
+import type { Fleet } from '../domain/fleets.js';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 describe('ShardLeaseRepository (integration)', () => {
   let env: PgTestEnv;
@@ -21,6 +24,28 @@ describe('ShardLeaseRepository (integration)', () => {
   beforeEach(async () => {
     await env.handle.db.delete(shardLeases);
     await env.handle.db.delete(identifyBuckets);
+  });
+
+  it('goes by the clock of the database, however wrong that of a process is', async () => {
+    const wrong = vi.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_600_000);
+    try {
+      expect(await repo.claimAvailable('inst-A', 1, 30_000)).toEqual([0]);
+      expect(await repo.heartbeat('inst-A', [0])).toEqual([0]);
+      wrong.mockReturnValue(Date.now() + 2 * 3_600_000);
+      expect(await repo.claimAvailable('inst-B', 1, 30_000)).toEqual([]);
+    } finally {
+      wrong.mockRestore();
+    }
+  });
+
+  it('does not hold up a login for long after the clock was set back', async () => {
+    await repo.reserveIdentify(0, 5_000);
+    const ahead = new Date(Date.now() + 3_600_000);
+    await env.handle.db.update(identifyBuckets).set({ lastIdentifyAt: ahead });
+    expect(await repo.reserveIdentify(0, 5_000)).toEqual({ ok: false, waitMs: 5_000 });
+    const { waitMs } = await repo.reserveIdentify(0, 5_000);
+    expect(waitMs).toBeGreaterThan(0);
+    expect(waitMs).toBeLessThanOrEqual(5_000);
   });
 
   it('a single instance claims all shards', async () => {
@@ -51,25 +76,25 @@ describe('ShardLeaseRepository (integration)', () => {
    */
   describe('fleet isolation', () => {
     it('lets each fleet hold the same shard id at once', async () => {
-      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      const beta = new ShardLeaseRepository(env.handle.db, OTHER_FLEET);
       expect(await repo.claimAvailable('prod-A', 2, 30_000)).toEqual([0, 1]);
       // The same shard ids, from a fleet that cannot see prod's leases at all.
       expect(await beta.claimAvailable('beta-A', 2, 30_000)).toEqual([0, 1]);
     });
 
     it('never returns another fleet’s leases', async () => {
-      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      const beta = new ShardLeaseRepository(env.handle.db, OTHER_FLEET);
       await repo.claimAvailable('prod-A', 2, 30_000);
       await beta.claimAvailable('beta-A', 2, 30_000);
 
       expect((await repo.list()).every((l) => l.fleet === 'prod')).toBe(true);
-      expect((await beta.list()).every((l) => l.fleet === 'beta')).toBe(true);
+      expect((await beta.list()).every((l) => l.fleet === OTHER_FLEET)).toBe(true);
       expect(await repo.heartbeat('beta-A', [0, 1])).toEqual([]);
       expect(await beta.heartbeat('prod-A', [0, 1])).toEqual([]);
     });
 
     it('releases only within its own fleet', async () => {
-      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      const beta = new ShardLeaseRepository(env.handle.db, OTHER_FLEET);
       await repo.claimAvailable('shared-name', 2, 30_000);
       await beta.claimAvailable('shared-name', 2, 30_000);
 
@@ -80,7 +105,7 @@ describe('ShardLeaseRepository (integration)', () => {
     });
 
     it('throttles identifies per fleet, since max_concurrency is per application', async () => {
-      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      const beta = new ShardLeaseRepository(env.handle.db, OTHER_FLEET);
       expect((await repo.reserveIdentify(0, 5_000)).ok).toBe(true);
       // One fleet just identified on bucket 0; another is a different application and
       // must not be made to wait for it.
@@ -213,7 +238,7 @@ describe('ShardLeaseRepository (integration)', () => {
 
     it('does not mind the count of another fleet', async () => {
       await repo.claimAvailable('inst-A', 2, 30_000);
-      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      const beta = new ShardLeaseRepository(env.handle.db, OTHER_FLEET);
       expect(await beta.claimAvailable('inst-B', 3, 30_000)).toEqual([0, 1, 2]);
     });
 

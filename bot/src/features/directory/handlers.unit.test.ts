@@ -295,7 +295,13 @@ describe('a deleted channel', () => {
     const directory = createDirectory({
       service: {
         ...fakeService().service,
-        status: async () => ({ state: 'on', missingPermissions: [], creating: 0, problems: [] }),
+        status: async () => ({
+          state: 'on',
+          missingPermissions: [],
+          creating: 0,
+          problems: [],
+          unpostedRequests: [],
+        }),
         onChanged: () => () => undefined,
       },
       store: {

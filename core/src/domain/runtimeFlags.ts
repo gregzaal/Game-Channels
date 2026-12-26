@@ -20,6 +20,8 @@ export const RUNTIME_FLAGS = {
   REMOVE_UNUSED_DISABLED: 'lifecycle.remove_unused_disabled',
   /** Stops deleting old archives, the other one, even where a server opted in. */
   DELETE_ARCHIVED_DISABLED: 'lifecycle.delete_archived_disabled',
+  /** Stops deleting what is stored about servers that removed the bot. */
+  SERVER_PURGE_DISABLED: 'servers.purge_disabled',
   /** Per-guild throttle: max channel creates per minute (number; <=0 = unlimited). */
   CREATE_RATE_LIMIT: 'create.rate_limit_per_min',
   /**

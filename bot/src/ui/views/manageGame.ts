@@ -108,7 +108,11 @@ export const manageCopy = {
     intoName: string,
     old: 'archive' | 'delete',
   ) =>
-    `Merging **${mdName(from)}** into ${channel(into)}. ${plural(moved, 'player')} will be added there, and ${mdName(from)} now counts as ${mdName(intoName)}.\n-# ${old === 'archive' ? 'The old channel is being archived with its history.' : 'The old channel is being deleted.'}`,
+    `Merging **${mdName(from)}** into ${channel(into)}. ${plural(moved, 'player')} will be added there, and ${mdName(from)} now counts as ${mdName(intoName)}.\n-# ${old === 'archive' ? 'The old channel is being archived with its history.' : 'The old channel is deleted as soon as everyone has moved.'}`,
+  noRoom: (into: string, people: number, room: number) =>
+    `${plural(people, 'player')} would move to ${channel(into)}, and it has room for ${room} more. I changed nothing.\n-# A game with a role of its own has no such limit. It gets one by itself while there are roles to spare.`,
+  namesGone: (name: string) =>
+    `I can not undo that any more, because the names that **${mdName(name)}** was recognised by belong to another game now. **Restore** in /managegame still brings back its channel.`,
   archiving: (name: string) =>
     `Archiving **${mdName(name)}**. It becomes read-only and moves to Archived games.`,
   restoring: (name: string) => `Restoring **${mdName(name)}**. Its players get it back as it was.`,

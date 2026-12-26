@@ -219,8 +219,7 @@ describe('ShardLeaseManager', () => {
     it('stops claiming ownership once the lease is older than its TTL', async () => {
       const mgr = managerWithClock(fakeRepo({ claimAvailable: vi.fn(async () => [0]) }));
       await mgr.claim();
-      const past = Date.now() + 31_000;
-      expect(mgr.leasesProven(past)).toBe(false);
+      expect(mgr.leasesProven(31_000)).toBe(false);
     });
 
     /**
@@ -294,7 +293,7 @@ describe('ShardLeaseManager', () => {
 
         fail = false;
         await mgr.heartbeatOnce();
-        expect(mgr.leasesProven(base + 31_000)).toBe(true);
+        expect(mgr.leasesProven()).toBe(true);
         expect(mgr.ownsGuild('0')).toBe(true);
         expect(report.mock.calls.some((c) => c[0] === 'shard.lease_recovered')).toBe(true);
       } finally {
@@ -406,8 +405,8 @@ describe('ShardLeaseManager', () => {
         await mgr.heartbeatOnce();
         // 30s after the query STARTED is expired. Stamping on return would have
         // left five more seconds of proof than the row has.
-        expect(mgr.leasesProven(base + 30_001)).toBe(false);
-        expect(mgr.leasesProven(base + 29_000)).toBe(true);
+        expect(mgr.leasesProven(25_001)).toBe(false);
+        expect(mgr.leasesProven(24_000)).toBe(true);
       } finally {
         vi.restoreAllMocks();
       }
@@ -416,6 +415,69 @@ describe('ShardLeaseManager', () => {
     it('is unproven when it owns nothing at all', () => {
       const mgr = managerWithClock(fakeRepo());
       expect(mgr.leasesProven()).toBe(false);
+    });
+  });
+
+  describe('when a clock misbehaves', () => {
+    const setUp = async (heartbeat: () => Promise<number[]> = async () => [0]) => {
+      const clock = { now: 1_000_000_000, steady: 0 };
+      const onLeaseLost = vi.fn();
+      const beat = vi.fn(heartbeat);
+      const mgr = new ShardLeaseManager({
+        repo: fakeRepo({ claimAvailable: vi.fn(async () => [0]), heartbeat: beat }),
+        logger: fakeLogger(),
+        instanceId: 'i1',
+        totalShards: 1,
+        now: () => clock.now,
+        steady: () => clock.steady,
+        onLeaseLost,
+      });
+      await mgr.claim();
+      await mgr.heartbeatOnce();
+      const pass = (ms: number): void => {
+        clock.now += ms;
+        clock.steady += ms;
+      };
+      return { mgr, clock, beat, pass, onLeaseLost };
+    };
+
+    it('does not trust a lease for longer because the time was set back', async () => {
+      const { mgr, clock, beat, pass } = await setUp();
+      clock.now -= 3_600_000;
+      beat.mockRejectedValue(new Error('away'));
+      pass(15_000);
+      await mgr.heartbeatOnce();
+      expect(mgr.mayChange()).toBe(true);
+      pass(1);
+      expect(mgr.mayChange()).toBe(false);
+      pass(15_000);
+      expect(mgr.leasesProven()).toBe(false);
+    });
+
+    it('counts from the newest heartbeat after the time was set back', async () => {
+      const { mgr, clock, pass } = await setUp();
+      clock.now -= 3_600_000;
+      await mgr.heartbeatOnce();
+      // Set right again, which looks like an hour without a heartbeat until the next one.
+      clock.now += 3_600_000;
+      expect(mgr.mayChange()).toBe(false);
+      await mgr.heartbeatOnce();
+      pass(5_000);
+      expect(mgr.mayChange()).toBe(true);
+    });
+
+    it('changes nothing after a sleep until a heartbeat, or at all if the shard is gone', async () => {
+      const { mgr, clock, beat, onLeaseLost } = await setUp();
+      // The steady clock stood still, as on Linux.
+      clock.now += 8 * 3_600_000;
+      expect(mgr.mayChange()).toBe(false);
+      await mgr.heartbeatOnce();
+      expect(mgr.mayChange()).toBe(true);
+      clock.now += 8 * 3_600_000;
+      beat.mockResolvedValue([]);
+      await mgr.heartbeatOnce();
+      expect(mgr.mayChange()).toBe(false);
+      expect(onLeaseLost).toHaveBeenCalledWith([0]);
     });
   });
 

@@ -141,7 +141,9 @@ export function manageFeature(deps: ManageDeps): Feature {
         undo: button(async (ctx, id) => {
           const { guildId, interaction, respond } = ctx;
           const result = await service.undoManage(guildId, id, interaction.user.id);
-          if (result.result === 'too_late') return respond.reply(say(TOO_LATE));
+          if (result.result === 'too_late') {
+            return respond.reply(say(result.why ? manageCopy.namesGone(result.name) : TOO_LATE));
+          }
           await showPanel(ctx, id);
         }),
         merge: form(async ({ guildId, interaction, respond }, id) => {
@@ -190,6 +192,10 @@ export function manageFeature(deps: ManageDeps): Feature {
             const old = parsed.value.old ?? 'archive';
             const result = await service.merge(guildId, id, into, old, interaction.user.id);
             if (result.result === 'unknown_game') return respond.reply(say(GONE));
+            if (result.result === 'no_room') {
+              const { people, room } = result;
+              return respond.reply(say(manageCopy.noRoom(result.into.channelId, people, room)));
+            }
             await respond.update(
               manageDoneView({
                 text: manageCopy.merging(

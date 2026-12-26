@@ -5,6 +5,9 @@ import type { PgTestEnv } from '../test/pgContainer.js';
 import { startPostgres } from '../test/pgContainer.js';
 import { METRIC_SHARED_SCOPE, METRICS, hourBucket } from '../domain/metrics.js';
 import { MetricsRepository } from './metrics.js';
+import type { Fleet } from '../domain/fleets.js';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 const HOUR = new Date('2026-08-19T13:00:00Z');
 const NEXT_HOUR = new Date('2026-08-19T14:00:00Z');
@@ -58,12 +61,12 @@ describe('MetricsRepository (integration)', () => {
       const flush = [
         { metric: METRICS.CHANNELS_CREATED, value: 7, bucket: HOUR, instance: 'i-1' },
       ] as const;
-      await metrics.writePoints(flush, 'beta');
-      await metrics.writePoints(flush, 'beta');
-      await metrics.writePoints(flush, 'beta');
+      await metrics.writePoints(flush, OTHER_FLEET);
+      await metrics.writePoints(flush, OTHER_FLEET);
+      await metrics.writePoints(flush, OTHER_FLEET);
 
       expect(await readHourly(METRICS.CHANNELS_CREATED)).toEqual([
-        { fleet: 'beta', instance: 'i-1', key: '', value: 7 },
+        { fleet: OTHER_FLEET, instance: 'i-1', key: '', value: 7 },
       ]);
     });
 
@@ -73,7 +76,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.CHANNELS_CREATED, value: 4, bucket: HOUR, instance: 'i-1' },
           { metric: METRICS.CHANNELS_CREATED, value: 9, bucket: HOUR, instance: 'i-2' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
 
       const rows = await readHourly(METRICS.CHANNELS_CREATED);
@@ -90,11 +93,11 @@ describe('MetricsRepository (integration)', () => {
     it('never lets a restarted accumulator walk a counter backwards', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 40, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 3, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
 
       expect((await readHourly(METRICS.CHANNELS_CREATED))[0]?.value).toBe(40);
@@ -104,11 +107,11 @@ describe('MetricsRepository (integration)', () => {
     it('lets a gauge decrease', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.GUILDS_PRESENT, value: 100, bucket: HOUR }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.GUILDS_PRESENT, value: 90, bucket: HOUR }],
-        'beta',
+        OTHER_FLEET,
       );
 
       expect((await readHourly(METRICS.GUILDS_PRESENT))[0]?.value).toBe(90);
@@ -121,7 +124,7 @@ describe('MetricsRepository (integration)', () => {
     it('collapses a shared fact written by both fleets onto one row', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.GUILDS_INSTALLED, value: 1004, bucket: HOUR }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.GUILDS_INSTALLED, value: 1004, bucket: HOUR }],
@@ -136,7 +139,7 @@ describe('MetricsRepository (integration)', () => {
     it('keeps the same per-fleet metric apart per fleet', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 40, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 900, bucket: HOUR, instance: 'i-9' }],
@@ -144,7 +147,7 @@ describe('MetricsRepository (integration)', () => {
       );
 
       expect(await readHourly(METRICS.CHANNELS_CREATED)).toEqual([
-        { fleet: 'beta', instance: 'i-1', key: '', value: 40 },
+        { fleet: OTHER_FLEET, instance: 'i-1', key: '', value: 40 },
         { fleet: 'prod', instance: 'i-9', key: '', value: 900 },
       ]);
     });
@@ -159,7 +162,7 @@ describe('MetricsRepository (integration)', () => {
             instance: 'i-1',
           },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       const result = await env.handle.db.execute<{ bucket: string }>(
         sql`SELECT bucket FROM metrics_hourly`,
@@ -187,10 +190,10 @@ describe('MetricsRepository (integration)', () => {
           },
           { metric: METRICS.CHANNELS_CREATED, value: 99, bucket: HOUR, instance: 'other' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
 
-      const resumed = await metrics.readInstanceBucket(HOUR, 'i-1', 'beta');
+      const resumed = await metrics.readInstanceBucket(HOUR, 'i-1', OTHER_FLEET);
       expect(resumed.sort((a, b) => a.metric.localeCompare(b.metric))).toEqual([
         { metric: METRICS.CHANNELS_CREATED, key: '', value: 12 },
         { metric: METRICS.COMMANDS_INVOKED, key: 'limit', value: 3 },
@@ -212,10 +215,10 @@ describe('MetricsRepository (integration)', () => {
         { guildId: 'g-5', authStatus: 'trial' },
       ]);
       await env.handle.db.insert(schema.guildFleetPresence).values([
-        { guildId: 'g-1', fleet: 'beta' },
-        { guildId: 'g-2', fleet: 'beta' },
+        { guildId: 'g-1', fleet: OTHER_FLEET },
+        { guildId: 'g-2', fleet: OTHER_FLEET },
         { guildId: 'g-3', fleet: 'prod' },
-        { guildId: 'g-4', fleet: 'beta', removedAt: HOUR },
+        { guildId: 'g-4', fleet: OTHER_FLEET, removedAt: HOUR },
       ]);
       const games = await env.handle.db
         .insert(schema.guildGames)
@@ -279,7 +282,7 @@ describe('MetricsRepository (integration)', () => {
     it('derives per-fleet gauges for every fleet from one pass', async () => {
       await metrics.collectGauges(HOUR);
       expect(await readHourly(METRICS.GUILDS_PRESENT)).toEqual([
-        { fleet: 'beta', instance: '', key: '', value: 2 },
+        { fleet: OTHER_FLEET, instance: '', key: '', value: 2 },
         { fleet: 'prod', instance: '', key: '', value: 1 },
       ]);
     });
@@ -317,13 +320,13 @@ describe('MetricsRepository (integration)', () => {
     it('leaves flushed counters alone when it sweeps its own rows', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 9, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.collectGauges(HOUR);
       await metrics.collectGauges(HOUR);
 
       expect(await readHourly(METRICS.CHANNELS_CREATED)).toEqual([
-        { fleet: 'beta', instance: 'i-1', key: '', value: 9 },
+        { fleet: OTHER_FLEET, instance: 'i-1', key: '', value: 9 },
       ]);
     });
   });
@@ -338,7 +341,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.CHANNELS_CREATED, value: 6, bucket: HOUR, instance: 'i-2' },
           { metric: METRICS.CHANNELS_CREATED, value: 10, bucket: NEXT_HOUR, instance: 'i-1' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
 
       await metrics.rollupDaily(DAY, NEXT_DAY);
@@ -350,7 +353,7 @@ describe('MetricsRepository (integration)', () => {
       }>(sql`SELECT fleet, instance, value, bucket FROM metrics_daily
                WHERE metric = ${METRICS.CHANNELS_CREATED}`);
       expect(result.rows).toHaveLength(1);
-      expect(result.rows[0]).toMatchObject({ fleet: 'beta', instance: '' });
+      expect(result.rows[0]).toMatchObject({ fleet: OTHER_FLEET, instance: '' });
       expect(Number(result.rows[0]!.value)).toBe(20);
       expect(new Date(result.rows[0]!.bucket).toISOString()).toBe('2026-08-19T00:00:00.000Z');
     });
@@ -363,7 +366,7 @@ describe('MetricsRepository (integration)', () => {
     it('is idempotent across repeated runs', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 5, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
       await metrics.rollupDaily(DAY, NEXT_DAY);
@@ -385,7 +388,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.GUILDS_PRESENT, value: 100, bucket: HOUR },
           { metric: METRICS.GUILDS_PRESENT, value: 103, bucket: NEXT_HOUR },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
 
@@ -408,7 +411,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.QUEUE_DEPTH_PEAK, value: 12, bucket: HOUR, instance: 'i-2' },
           { metric: METRICS.QUEUE_DEPTH_PEAK, value: 15, bucket: NEXT_HOUR, instance: 'i-1' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
 
@@ -466,7 +469,7 @@ describe('MetricsRepository (integration)', () => {
             instance: 'i-1',
           },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
       const result = await env.handle.db.execute<{ bucket: string }>(
@@ -485,7 +488,7 @@ describe('MetricsRepository (integration)', () => {
       it('covers yesterday and today in steady state', async () => {
         await metrics.writePoints(
           [{ metric: METRICS.CHANNELS_CREATED, value: 1, bucket: HOUR, instance: 'i-1' }],
-          'beta',
+          OTHER_FLEET,
         );
         await metrics.rollupDaily(DAY, NEXT_DAY);
 
@@ -506,7 +509,7 @@ describe('MetricsRepository (integration)', () => {
                 instance: 'i-1',
               },
             ],
-            'beta',
+            OTHER_FLEET,
           );
         }
         await metrics.rollupDaily(
@@ -554,7 +557,7 @@ describe('MetricsRepository (integration)', () => {
                 instance: 'i-1',
               },
             ],
-            'beta',
+            OTHER_FLEET,
           );
         }
         await metrics.rollupDaily(
@@ -572,7 +575,7 @@ describe('MetricsRepository (integration)', () => {
               instance: 'i-1',
             },
           ],
-          'beta',
+          OTHER_FLEET,
         );
 
         const window = await metrics.rollupWindow(HOUR);
@@ -589,7 +592,7 @@ describe('MetricsRepository (integration)', () => {
               instance: 'i-1',
             },
           ],
-          'beta',
+          OTHER_FLEET,
         );
         const window = await metrics.rollupWindow(HOUR);
         expect(window.from.toISOString()).toBe('2026-08-14T00:00:00.000Z');
@@ -606,7 +609,7 @@ describe('MetricsRepository (integration)', () => {
               instance: 'i-1',
             },
           ],
-          'beta',
+          OTHER_FLEET,
         );
         const window = await metrics.rollupWindow(HOUR, 90);
         expect(window.from.getTime()).toBe(
@@ -631,7 +634,7 @@ describe('MetricsRepository (integration)', () => {
             instance: 'i-1',
           },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
       const result = await env.handle.db.execute<{ value: string }>(
@@ -651,7 +654,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.CHANNELS_CREATED, value: 6, bucket: HOUR, instance: 'i-2' },
           { metric: METRICS.CHANNELS_CREATED, value: 2, bucket: NEXT_HOUR, instance: 'i-1' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 100, bucket: HOUR, instance: 'p-1' }],
@@ -671,7 +674,7 @@ describe('MetricsRepository (integration)', () => {
         from: DAY,
         to: NEXT_DAY,
         resolution: 'hourly',
-        fleet: 'beta',
+        fleet: OTHER_FLEET,
       });
       expect(betaOnly.map((p) => p.value)).toEqual([10, 2]);
     });
@@ -691,7 +694,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.CHANNELS_TRACKED, value: 12, bucket: HOUR },
           { metric: METRICS.CHANNELS_TRACKED, value: 14, bucket: NEXT_HOUR },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(DAY, NEXT_DAY);
 
@@ -721,7 +724,7 @@ describe('MetricsRepository (integration)', () => {
           { metric: METRICS.COMMANDS_INVOKED, key: 'limit', value: 3, bucket: HOUR, instance: 'i' },
           { metric: METRICS.COMMANDS_INVOKED, key: 'name', value: 7, bucket: HOUR, instance: 'i' },
         ],
-        'beta',
+        OTHER_FLEET,
       );
       const series = await metrics.readSeries({
         metric: METRICS.COMMANDS_INVOKED,
@@ -739,18 +742,18 @@ describe('MetricsRepository (integration)', () => {
       const old = new Date('2026-01-01T00:00:00Z');
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 1, bucket: old, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.rollupDaily(old, new Date('2026-01-02T00:00:00Z'));
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 2, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
 
       const pruned = await metrics.pruneHourly(HOUR, 90);
       expect(pruned).toBe(1);
       expect(await readHourly(METRICS.CHANNELS_CREATED)).toEqual([
-        { fleet: 'beta', instance: 'i-1', key: '', value: 2 },
+        { fleet: OTHER_FLEET, instance: 'i-1', key: '', value: 2 },
       ]);
       const daily = await env.handle.db.execute<{ value: string }>(
         sql`SELECT value FROM metrics_daily`,
@@ -773,7 +776,7 @@ describe('MetricsRepository (integration)', () => {
 
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 1, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       const fresh = await metrics.freshness();
       expect(fresh.lastHourlyBucket?.toISOString()).toBe(hourBucket(HOUR).toISOString());
@@ -790,11 +793,11 @@ describe('MetricsRepository (integration)', () => {
     it('reports the newest bucket per metric, not just store-wide', async () => {
       await metrics.writePoints(
         [{ metric: METRICS.CHANNELS_CREATED, value: 1, bucket: HOUR, instance: 'i-1' }],
-        'beta',
+        OTHER_FLEET,
       );
       await metrics.writePoints(
         [{ metric: METRICS.GUILDS_PRESENT, value: 5, bucket: NEXT_HOUR }],
-        'beta',
+        OTHER_FLEET,
       );
 
       expect((await metrics.latestBucket()).hourly?.toISOString()).toBe(NEXT_HOUR.toISOString());

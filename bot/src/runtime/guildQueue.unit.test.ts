@@ -35,6 +35,29 @@ describe('GuildQueue', () => {
     expect(order).toEqual(['running', 'now 1', 'now 2', 'later 1', 'later 2']);
   });
 
+  it('gives the others a turn after ten urgent tasks, however many follow', async () => {
+    const q = makeQueue();
+    const order: string[] = [];
+    let left = 25;
+    // Each brings the next one, so the urgent ones never run out before the 25th.
+    const press = async (): Promise<void> => {
+      order.push('now');
+      if (left-- > 0) void q.enqueue('now', press, { urgent: true });
+    };
+    void q.enqueue('now', press, { urgent: true });
+    await Promise.all(['a', 'b'].map((name) => q.enqueue(name, async () => void order.push(name))));
+    expect([order.indexOf('a'), order.indexOf('b')]).toEqual([10, 21]);
+  });
+
+  it('does not blame the server while the database is away', async () => {
+    const q = makeQueue({ failureThreshold: 2 });
+    for (let i = 0; i < 5; i++) {
+      const err = new Error('Connection terminated unexpectedly');
+      await expect(q.enqueue('t', () => Promise.reject(err))).rejects.toBe(err);
+    }
+    await expect(q.enqueue('t', async () => 'ok')).resolves.toBe('ok');
+  });
+
   it('resolves with the task result', async () => {
     const q = makeQueue();
     await expect(q.enqueue('t', async () => 42)).resolves.toBe(42);

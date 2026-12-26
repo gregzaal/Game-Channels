@@ -73,7 +73,7 @@ export class SettingsCache implements GuildSettingsStore {
     options: SettingsCacheOptions = {},
   ) {
     this.ttlMs = options.ttlMs ?? 60_000;
-    this.now = options.now ?? (() => Date.now());
+    this.now = options.now ?? (() => performance.now());
   }
 
   /** Begins listening for invalidation broadcasts and reconnect resyncs. */

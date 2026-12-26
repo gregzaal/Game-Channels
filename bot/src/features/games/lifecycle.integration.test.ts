@@ -379,6 +379,34 @@ describe('managing a game', () => {
         }),
       );
 
+    it('does what an admin asks while a new channel has to wait', async () => {
+      await start();
+      world.mayCreate = false;
+      const input = { guildId: GUILD, catalogueId: 3, name: 'Celeste', byUserId: world.person(60) };
+      expect((await world.act((g) => g.addGame(input))).result).toBe('started');
+      await world.act((g) => g.archive(GUILD, 1));
+      await world.advance(MINUTE);
+      expect((await world.game(1)).state).toBe('archived');
+      expect((await world.game(3)).state).toBe('creating');
+      world.mayCreate = true;
+      await world.advance(5 * MINUTE);
+      expect((await world.game(3)).state).toBe('active');
+    });
+
+    it.each(['before', 'after'] as const)(
+      'still knows the channel for its own when a rename has no answer (%s)',
+      async (when) => {
+        await start();
+        world.discord.fault = (method) =>
+          method === 'editChannel' ? { when, error: new Error('timed out') } : undefined;
+        expect(await edit({ name: 'Belt Game' })).toBe('ok');
+        world.discord.fault = () => undefined;
+        await world.daily();
+        const channelName = when === 'after' ? 'belt-game' : 'factorio';
+        expect(await world.game()).toMatchObject({ placedBy: 'bot', channelName });
+      },
+    );
+
     it('renames the game and its channel', async () => {
       await start();
       // Without any name to go by, nobody would be recognised.

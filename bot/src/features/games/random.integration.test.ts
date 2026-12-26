@@ -59,12 +59,28 @@ describe('months in a small server, with every limit within reach', () => {
       const next = numbers(seed);
       const seen = { role: 0, thread: 0, archived: 0, categories: 0 };
       const history: string[] = [];
+      let made = 0;
+      const theirs = (name: string) => {
+        const { length } = world.leaks;
+        const channel = world.guild.byHand(() =>
+          world.guild.createChannel({ kind: 'text', name: `${name}-${++made}`, overwrites: [] }),
+        );
+        world.publicChannels.add(channel.id);
+        world.leaks.length = length;
+        return channel;
+      };
+      const theirRole = (holder: string): string =>
+        world.guild.byHand(() => {
+          const role = world.guild.createRole(`Crew ${++made}`);
+          world.guild.grantRole(holder, role);
+          return role;
+        });
       const step = async (): Promise<void> => {
         const game = 1 + next(GAMES.length);
         const who = world.person(1 + next(PEOPLE));
         const rows = await world.repos.games.list(GUILD);
         const some = rows[next(rows.length || 1)];
-        const what = next(20);
+        const what = next(24);
         history.push(`${what}:${game}:${some?.id}`);
         if (what < 7 || !some) {
           return world.plays(world.people(2 + next(7), 1 + next(PEOPLE - 8)), game);
@@ -83,6 +99,38 @@ describe('months in a small server, with every limit within reach', () => {
           return world.guild.byHand(() => world.guild.deleteRole(some.roleId!));
         }
         if (what === 18) return world.daily();
+        if (what === 19) {
+          // A channel, a role or both that a person made.
+          const channel = next(3) > 0 ? theirs('club') : undefined;
+          const roleId = !channel || next(2) === 0 ? theirRole(who) : undefined;
+          return void (await world.act((g) =>
+            g.addGame({
+              guildId: GUILD,
+              catalogueId: game,
+              name: GAMES[game - 1]!,
+              byUserId: who,
+              ...(channel ? { channelId: channel.id } : {}),
+              ...(roleId ? { roleId } : {}),
+            }),
+          ));
+        }
+        if (what === 20 || what === 21) {
+          const matchNames = (await world.repos.games.matchesOf(GUILD, some.id)).map((m) => m.name);
+          const change =
+            what === 20
+              ? { name: `${some.name.slice(0, 12)}!`, channelId: null }
+              : { name: some.name, channelId: theirs('lounge').id };
+          const old = some.channelId;
+          // The old one belongs to the server from then on.
+          if (change.channelId && old) world.publicChannels.add(old);
+          return void (await world.act((g) =>
+            g.editGame(GUILD, some.id, { ...change, matchNames }),
+          ));
+        }
+        if (what === 22) {
+          const into = rows[next(rows.length)]!;
+          return void (await world.act((g) => g.merge(GUILD, some.id, into.id, 'delete')));
+        }
         return world.advance(HOUR);
       };
       for (let i = 0; i < 70; i++) {
@@ -111,7 +159,6 @@ describe('months in a small server, with every limit within reach', () => {
       for (const c of world.categories()) {
         expect(world.guild.childrenOf(c.id).length, at).toBeLessThanOrEqual(3);
       }
-      expect(world.guild.roleInfo.size, at).toBeLessThanOrEqual(2);
       // Otherwise this run says nothing about them.
       expect(seen.role, at).toBeGreaterThan(0);
       expect(seen.categories, at).toBeGreaterThan(1);

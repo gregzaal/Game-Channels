@@ -514,7 +514,7 @@ export class Reconciler {
     rows: readonly MembershipRecord[],
   ): boolean {
     if (!channel || channel.hidden || this.roleIsGone(game)) return true;
-    if (game.channelName !== null && channel.name !== game.channelName) return true;
+    if (channel.name !== game.channelName) return true;
     if (game.placedBy === 'bot' && channel.parentId !== game.parentId) return true;
     const { reset, removed, found } = this.access(channel, rows, game);
     return reset || removed.length > 0 || found.length > 0;
@@ -566,8 +566,9 @@ export class Reconciler {
       // Whoever has the role still has it.
       if (game.accessMode !== 'role') await memberships.reopen(gameId);
       const hideRoles = this.fromCategory(game, channel);
-      const result = await this.d.access.sync(game, { repair: { hideRoles } });
+      const result = await this.d.access.repair(game, { hideRoles });
       this.report(game, result);
+      if (result.ok && !result.more) this.report(game, await this.d.access.sync(game));
       if (result.ok) {
         await cards.note(
           guildId,
@@ -653,6 +654,8 @@ export class Reconciler {
     const { discord, games, operations } = this.d.ctx.deps;
     const renamed = game.channelName !== null && channel.name !== game.channelName;
     const moved = channel.parentId !== game.parentId;
+    // Unknown since Discord didn't say what came of a rename.
+    if (game.channelName === null) await games.update(game.id, { channelName: channel.name });
     if (!renamed && !moved) return;
     // An operation may be moving channels right now.
     if ((await operations.running(game.guildId)).length > 0 && !renamed) return;
@@ -725,13 +728,15 @@ export class Reconciler {
   /**
    * Someone left the server. Discord removes their roles but keeps their channel entries, so
    * they would still see every channel if they came back.
+   *
+   * @param record saves it, unless that has happened
    */
-  memberLeft(guildId: string, userId: string): void {
-    void this.d.ctx.track(this.forget(guildId, userId));
+  memberLeft(guildId: string, userId: string, record: () => Promise<void>): Promise<boolean> {
+    return this.d.ctx.track(this.forget(guildId, userId, { record }));
   }
 
   /**
-   * Takes someone off every channel, a few in each turn.
+   * Takes someone off every channel, a few in each turn. False if it couldn't even be saved.
    *
    * @param options.unless ends it, because they are there after all
    * @param options.again only what an earlier try left
@@ -739,18 +744,19 @@ export class Reconciler {
   private async forget(
     guildId: string,
     userId: string,
-    options: { unless?: () => boolean; again?: boolean } = {},
-  ): Promise<void> {
+    options: { unless?: () => boolean; again?: boolean; record?: () => Promise<void> } = {},
+  ): Promise<boolean> {
     const { ctx } = this.d;
     /** Whether Discord did it, per game. */
     const tried = new Map<number, boolean>();
+    const record = options.record ?? (() => this.recordLeaver(guildId, userId));
     let recorded = options.again ?? false;
     let more = true;
     while (more) {
       more =
         (await ctx.run(guildId, 'someone left the server', async () => {
           if (options.unless?.()) return false;
-          if (!recorded) await this.recordLeaver(guildId, userId);
+          if (!recorded) await record();
           recorded = true;
           return this.takeOff(guildId, userId, tried);
         })) ?? false;
@@ -758,10 +764,11 @@ export class Reconciler {
     if ([...tried.values()].includes(false)) {
       ctx.later(MINUTE_MS, () => void ctx.track(this.forget(guildId, userId, { again: true })));
     }
+    return recorded;
   }
 
   /** Saved first, so that it is finished after a restart. */
-  private async recordLeaver(guildId: string, userId: string): Promise<void> {
+  async recordLeaver(guildId: string, userId: string): Promise<void> {
     const { ctx } = this.d;
     const { games, memberships } = ctx.deps;
     const rows = await memberships.ofPerson(guildId, userId);
@@ -894,9 +901,7 @@ export class Reconciler {
     const { ctx, budget, cards, roles } = this.d;
     const { discord, memberships, operations } = ctx.deps;
     const { guildId, roleId } = game;
-    const role = discord.cachedRoles(guildId)?.find((r) => r.id === roleId);
-    const mine = discord.botRolePosition(guildId);
-    if (!hasRoleAccess(game) || !role || mine === null || role.position < mine) return false;
+    if (!hasRoleAccess(game) || !roleId || !discord.isRoleAbove(guildId, roleId)) return false;
     const members = (await memberships.counts(guildId)).get(game.id) ?? 0;
     const { limits } = await ctx.policy();
     if (game.roleBy === 'bot' && members + 3 <= limits.directMax) {
@@ -910,7 +915,7 @@ export class Reconciler {
     await cards.problem({
       guildId,
       subject: subjects.game(game.id),
-      text: `<@&${role.id}> is above my own role, so I can not give it to people who play ${nameOf(game)}. Move my role above it under **Server Settings** > **Roles**, and I carry on by myself.`,
+      text: `<@&${roleId}> is above my own role, so I can not give it to people who play ${nameOf(game)}. Move my role above it under **Server Settings** > **Roles**, and I carry on by myself.`,
     });
     return true;
   }

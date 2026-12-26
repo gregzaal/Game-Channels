@@ -37,7 +37,7 @@ describe('requests from members', () => {
     };
     const undo = async () => {
       const { id } = await card();
-      return world.act((g) => g.undoSuggestion(GUILD, id, ADMIN));
+      return world.act((g) => g.undoSuggestion(GUILD, id));
     };
     /** Each message in a game's channel that pings someone, as who it pings. */
     const pings = (name: string) =>

@@ -8,13 +8,16 @@ import {
   TeeErrorReporter,
   type ErrorReporter,
 } from './errorReporter.js';
+import type { Fleet } from '@game-channels/core';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 const logger = {
   warn: vi.fn(),
   info: vi.fn(),
   debug: vi.fn(),
   error: vi.fn(),
-} as unknown as Parameters<typeof AdminChannelReporter.prototype.constructor>[0]['logger'];
+} as unknown as ConstructorParameters<typeof AdminChannelReporter>[0]['logger'];
 
 /**
  * A `client.rest.post` whose call resolves (or rejects) when we say so, to
@@ -188,7 +191,7 @@ describe('AdminChannelReporter', () => {
       client,
       channelId: 'c',
       logger,
-      fleet: 'beta',
+      fleet: OTHER_FLEET,
       instanceId: 'inst-a',
     });
     r.report('db.ping', 'Database down');

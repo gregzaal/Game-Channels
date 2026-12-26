@@ -184,6 +184,12 @@ export const noteCopy = {
     `${channel(threadId)} opened as a private thread for ${plural(people, 'person', 'people')}, under ${channel(directoryId)}.\n-# This server uses ${channels} of the 500 channels Discord allows, and I leave the last 20 to you. It gets a channel when one frees up.`,
   movedToChannel: (channelId: string, players: number) =>
     `${channel(channelId)} has its own channel now that there is room. Its ${plural(players, 'player')} can already see it.\n-# The old thread stays readable and links to the channel.`,
+  leftBehind: (into: string, from: string, userIds: string[], old: 'archive' | 'delete') => {
+    const some = userIds.slice(0, 20).map((id) => `<@${id}>`);
+    const more = userIds.length - some.length;
+    const who = `${some.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+    return `${channel(into)} is full, so these players could not move there: ${who}.\n-# They can still read ${channel(from)}, which ${old === 'delete' ? 'I archived instead of deleting it' : 'is archived'}. I try to add them again once a day.`;
+  },
   alreadyBack: (name: string) => `**${mdName(name)}** is already back.`,
   back: (channelId: string, players: number) =>
     `${channel(channelId)} is back, because ${players} people played it this week. Everyone who was in it can see it again.`,

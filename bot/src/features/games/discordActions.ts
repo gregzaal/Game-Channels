@@ -14,6 +14,7 @@ import {
   ChannelType,
   DiscordAPIError,
   PermissionsBitField,
+  RateLimitError,
   REST,
   RESTEvents,
   Routes,
@@ -26,6 +27,7 @@ import {
   type APIThreadChannel,
   type Client,
   type NonThreadGuildBasedChannel,
+  type RateLimitData,
 } from 'discord.js';
 import { z } from 'zod';
 import type { CommandPermissions } from '../manage/permissions.js';
@@ -51,8 +53,6 @@ export interface ChannelInfo {
 export interface RoleInfo {
   id: string;
   name: string;
-  /** Higher is stronger. The bot can only give and delete roles below its own highest. */
-  position: number;
   /** Belongs to a bot, a subscription or the like. Nobody can give it. */
   managed: boolean;
   permissions: bigint;
@@ -128,8 +128,11 @@ export interface DiscordActions {
   /** Every role, `@everyone` included, or null as above. */
   cachedRoleIds(guildId: string): ReadonlySet<string> | null;
   cachedRoles(guildId: string): RoleInfo[] | null;
-  /** Where the bot's highest role is, or null as above. */
-  botRolePosition(guildId: string): number | null;
+  /**
+   * Whether a role isn't below the bot's highest, so that the bot can't give or delete it.
+   * Null as above, or when the role isn't there.
+   */
+  isRoleAbove(guildId: string, roleId: string): boolean | null;
   specialChannels(guildId: string): SpecialChannels | null;
   /** What the bot may do in the server as a whole, or null as above. */
   botPermissions(guildId: string): bigint | null;
@@ -176,6 +179,8 @@ export interface DiscordActions {
   // -- Roles --------------------------------------------------------------------------------
 
   listRoles(guildId: string): Promise<Result<RoleInfo[]>>;
+  /** How many people have each role, by role. `@everyone` isn't in it. */
+  roleHolders(guildId: string): Promise<Result<ReadonlyMap<string, number>>>;
   /** Without any permissions, and not shown separately in the member list. */
   createRole(guildId: string, name: string, reason: string): Promise<Result<RoleInfo>>;
   renameRole(guildId: string, roleId: string, name: string, reason: string): Promise<Result>;
@@ -349,7 +354,6 @@ function fromCache(channel: NonThreadGuildBasedChannel): ChannelInfo {
 const fromRole = (r: APIRole): RoleInfo => ({
   id: r.id,
   name: r.name,
-  position: r.position,
   managed: r.managed,
   permissions: BigInt(r.permissions),
 });
@@ -380,6 +384,12 @@ function messageBody(view: MessageView): Record<string, unknown> {
   };
 }
 
+/** Throws instead of waiting for longer than `ms`. The longest of these is what it would wait. */
+const patience = (ms: number) => ({
+  rejectOnRateLimit: (limit: RateLimitData): boolean =>
+    Math.max(limit.timeToReset, limit.retryAfter, limit.sublimitTimeout) > ms,
+});
+
 /** An edit that Discord would refuse is a mistake in the caller, so say which. */
 function checkEntries(overwrites: readonly Overwrite[] | undefined): void {
   if ((overwrites?.length ?? 0) > DISCORD_LIMITS.overwritesPerRequest) {
@@ -396,8 +406,13 @@ const commandPermissionsSchema = z.array(
 
 const MEMBERS_PER_PAGE = 1000;
 const WEEK_MINUTES = 10_080;
-/** Waiting longer than this for a rename would hold up the server's queue. */
-const RENAME_WAIT_MS = 10_000;
+/**
+ * Waiting longer than this for a limit would hold up the server's queue. The library would
+ * wait two days for one that a server used up, such as the 250 new roles in 48 hours.
+ */
+const LIMIT_WAIT_MS = 30_000;
+/** The same for whatever has another time to be tried, such as new names. */
+const LIMIT_WAIT_SHORT_MS = 10_000;
 const REQUEST_MS = 8_000;
 
 const DIRECTORY_NAME = 'pick-your-games';
@@ -426,12 +441,16 @@ export class RestDiscordActions implements DiscordActions {
    * gives up sooner than the client's own.
    */
   private get rest(): REST {
-    return (this.working ??= this.connection({ retries: 1, timeout: REQUEST_MS }));
+    return (this.working ??= this.connection({
+      retries: 1,
+      timeout: REQUEST_MS,
+      ...patience(LIMIT_WAIT_MS),
+    }));
   }
 
   /** For requests that create something. It has no retries, see {@link DiscordActions}. */
   private get creating(): REST {
-    return (this.once ??= this.connection({ retries: 0 }));
+    return (this.once ??= this.connection({ retries: 0, ...patience(LIMIT_WAIT_SHORT_MS) }));
   }
 
   /**
@@ -439,9 +458,7 @@ export class RestDiscordActions implements DiscordActions {
    * wait for that inside the server's queue. This throws instead, and the caller tries later.
    */
   private get renaming(): REST {
-    return (this.impatient ??= this.connection({
-      rejectOnRateLimit: (limit) => limit.timeToReset > RENAME_WAIT_MS,
-    }));
+    return (this.impatient ??= this.connection(patience(LIMIT_WAIT_SHORT_MS)));
   }
 
   /** Like the client's own, and heard by whoever listens to that one, such as the metrics. */
@@ -470,12 +487,12 @@ export class RestDiscordActions implements DiscordActions {
     const guildId = what.startsWith('members') ? id : this.guildOf.get(id);
     const seconds = Number(headers.get('x-ratelimit-reset-after'));
     if (guildId && headers.get('x-ratelimit-remaining') === '0' && seconds > 0) {
-      this.usedUp.set(id, { guildId, until: Date.now() + seconds * 1000 });
+      this.usedUp.set(id, { guildId, until: performance.now() + seconds * 1000 });
     }
   }
 
   cooldownMs(guildId: string): number {
-    const now = Date.now();
+    const now = performance.now();
     let until = now;
     for (const [id, limit] of this.usedUp) {
       if (limit.until <= now) this.usedUp.delete(id);
@@ -511,14 +528,17 @@ export class RestDiscordActions implements DiscordActions {
     return [...guild.roles.cache.values()].map((r) => ({
       id: r.id,
       name: r.name,
-      position: r.rawPosition,
       managed: r.managed,
       permissions: r.permissions.bitfield,
     }));
   }
 
-  botRolePosition(guildId: string): number | null {
-    return this.guild(guildId)?.members.me?.roles.highest.rawPosition ?? null;
+  isRoleAbove(guildId: string, roleId: string): boolean | null {
+    const guild = this.guild(guildId);
+    const mine = guild?.members.me?.roles.highest;
+    const role = guild?.roles.cache.get(roleId);
+    // New roles share position 1 with the bot's own. Of those, the oldest is the highest.
+    return mine && role ? role.comparePositionTo(mine) >= 0 : null;
   }
 
   specialChannels(guildId: string): SpecialChannels | null {
@@ -670,6 +690,13 @@ export class RestDiscordActions implements DiscordActions {
     );
   }
 
+  roleHolders(guildId: string): Promise<Result<ReadonlyMap<string, number>>> {
+    return attempt(async () => {
+      const counts = await this.rest.get(`${Routes.guildRoles(guildId)}/member-counts`);
+      return new Map(Object.entries(counts as Record<string, number>));
+    });
+  }
+
   createRole(guildId: string, name: string, reason: string): Promise<Result<RoleInfo>> {
     return attempt(async () =>
       fromRole(
@@ -678,7 +705,11 @@ export class RestDiscordActions implements DiscordActions {
           body: { name, permissions: '0', hoist: false, mentionable: false },
         })) as APIRole,
       ),
-    );
+    ).catch((err: unknown) => {
+      // It lasts for up to two days. Games do without a role until then, and nothing waits.
+      if (!(err instanceof RateLimitError)) throw err;
+      return { ok: false, failure: { kind: 'limit', limit: 'roles' } };
+    });
   }
 
   renameRole(guildId: string, roleId: string, name: string, reason: string): Promise<Result> {

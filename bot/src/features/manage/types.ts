@@ -51,7 +51,10 @@ export interface ManageService extends Pick<GamesService, 'resolveRemoved'> {
     old: 'archive' | 'delete',
     byUserId: string,
   ): Promise<
-    { result: 'merged'; into: GameRef; moved: number; fromName: string; intoName: string } | Unknown
+    | { result: 'merged'; into: GameRef; moved: number; fromName: string; intoName: string }
+    /** Not everyone fits, so nothing was done. */
+    | { result: 'no_room'; into: GameRef; people: number; room: number }
+    | Unknown
   >;
   archive(guildId: string, gameId: number, byUserId: string): Promise<Done>;
   restore(guildId: string, gameId: number, byUserId: string): Promise<Done>;
@@ -65,7 +68,11 @@ export interface ManageService extends Pick<GamesService, 'resolveRemoved'> {
     guildId: string,
     gameId: number,
     byUserId: string,
-  ): Promise<{ result: 'undone' | 'too_late'; name: string }>;
+  ): Promise<
+    | { result: 'undone'; name: string }
+    /** `names_gone`: what the game was recognised by belongs to another one by now. */
+    | { result: 'too_late'; name: string; why?: 'names_gone' }
+  >;
 
   /** A suggestion card, by `updates.id`. */
   suggestion(guildId: string, updateId: number): Promise<(RequestInput & { open: boolean }) | null>;
@@ -140,6 +147,8 @@ export type SuggestionResult =
       asked: number;
     }
   | { result: 'already_resolved' }
+  /** Merging it would bring more people than fit. */
+  | { result: 'no_room'; name: string; into: GameRef; people: number; room: number }
   | { result: 'failed'; name: string };
 
 export interface ManageSettings {

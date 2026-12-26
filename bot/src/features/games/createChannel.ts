@@ -185,7 +185,9 @@ export class CreateChannel implements OperationRunner {
       return { kind: 'cancelled', reason: 'the server was paused' };
     }
     const gate = await ctx.deps.gate.allowCreate(guildId);
-    if (!gate.allowed) return { kind: 'wait', reason: gate.reason ?? 'not now', ms: GATE_MS };
+    if (!gate.allowed) {
+      return { kind: 'wait', reason: gate.reason ?? 'not now', ms: GATE_MS, aside: true };
+    }
 
     const layout = await placement.read(guildId);
     const plan = await placement.plan(game, layout);
@@ -510,7 +512,7 @@ export class CreateChannel implements OperationRunner {
       (await memberships.ofGame(game.id)).filter((r) => r.state !== 'left').map((r) => r.userId),
     );
     const hide = onIt.filter((id) => !inIt.has(id));
-    const result = await access.sync(adopted, { repair: { hide, hideRoles } });
+    const result = await access.repair(adopted, { hide, hideRoles });
     if (!result.ok) return { kind: 'failed', reason: result.failure.kind };
     // Whatever is left to hide, before anything else.
     if (result.more) return next('adopt', payload);

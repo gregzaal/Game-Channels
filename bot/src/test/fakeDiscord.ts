@@ -102,8 +102,9 @@ export class FakeDiscord implements DiscordActions {
     }));
   }
 
-  botRolePosition(): number | null {
-    return this.available ? this.guild.botRolePosition : null;
+  isRoleAbove(_: string, roleId: string): boolean | null {
+    const known = this.available && this.guild.roles.has(roleId);
+    return known ? this.guild.isAboveBot(roleId) : null;
   }
 
   readonly special: SpecialChannels = {
@@ -184,6 +185,14 @@ export class FakeDiscord implements DiscordActions {
 
   listRoles(guildId: string): Promise<Result<RoleInfo[]>> {
     return this.call('listRoles', [guildId], () => this.roleList());
+  }
+
+  roleHolders(guildId: string): Promise<Result<ReadonlyMap<string, number>>> {
+    return this.call(
+      'roleHolders',
+      [guildId],
+      () => new Map([...this.guild.roles].map(([id, holders]) => [id, holders.size])),
+    );
   }
 
   createRole(guildId: string, name: string, reason: string): Promise<Result<RoleInfo>> {

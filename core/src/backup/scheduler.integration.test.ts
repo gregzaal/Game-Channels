@@ -2,6 +2,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { startPostgres, type PgTestEnv } from '../test/pgContainer.js';
 import { withBackupLock, withDrillLock } from './scheduler.js';
+import type { Fleet } from '../domain/fleets.js';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 /**
  * Leader election, against a real Postgres.
@@ -130,8 +133,8 @@ describe('backup leader election (integration)', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 100));
 
-    const beta = await withBackupLock(pg.handle.pool, 'beta', async () => 'beta');
-    expect(beta).toEqual({ ran: true, result: 'beta' });
+    const beta = await withBackupLock(pg.handle.pool, OTHER_FLEET, async () => OTHER_FLEET);
+    expect(beta).toEqual({ ran: true, result: OTHER_FLEET });
 
     release();
     await prod;

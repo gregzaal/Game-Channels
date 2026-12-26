@@ -777,6 +777,9 @@ export class WiredApp {
         this.changed = 'any';
         return undefined;
       case 'GET guilds/roles':
+        if (sub === 'member-counts') {
+          return Object.fromEntries([...guild.roles].map(([id, holders]) => [id, holders.size]));
+        }
         return this.rolePayloads();
       case 'POST guilds/roles': {
         const roleId = guild.createRole(String(one.name));

@@ -61,7 +61,7 @@ export class RuntimeCreationGate implements CreationGate {
     if (paused) return { allowed: false, reason: 'global pause' };
     if (limit <= 0) return { allowed: true };
 
-    const now = Date.now();
+    const now = performance.now();
     const recent = (this.events.get(guildId) ?? []).filter((t) => now - t < this.windowMs);
     if (recent.length >= limit) {
       this.events.set(guildId, recent);
@@ -73,7 +73,7 @@ export class RuntimeCreationGate implements CreationGate {
   }
 
   private async readFlags(): Promise<{ paused: boolean; limit: number }> {
-    const now = Date.now();
+    const now = performance.now();
     if (this.flagCache && now - this.flagCache.at < this.flagCacheMs) return this.flagCache;
     const all = await this.opts.flags.getAll();
     const rawLimit = all[RUNTIME_FLAGS.CREATE_RATE_LIMIT];

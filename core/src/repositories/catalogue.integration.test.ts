@@ -173,6 +173,10 @@ describe('CatalogueRepository', () => {
       await vi.waitFor(() => expect(catalogue.byName('hades ii')?.name).toBe('Hades II'));
       const { rows } = await env.handle.db.execute(sql`SELECT actor, action FROM ops_audit`);
       expect(rows).toEqual([{ actor: 'cli:test', action: 'catalogue.add' }]);
+
+      // `catalogue set-common` in the CLI.
+      await repo.setCommon(['Hades II'], 'cli:test');
+      await vi.waitFor(() => expect(catalogue.common.map((g) => g.name)).toEqual(['Hades II']));
     } finally {
       catalogue.stop();
       await notifier.close();

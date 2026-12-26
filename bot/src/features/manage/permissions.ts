@@ -54,7 +54,7 @@ export class CardPermissions {
 
   constructor(
     private readonly source: PermissionSource,
-    private readonly now: () => number = Date.now,
+    private readonly now: () => number = () => performance.now(),
   ) {}
 
   /** On `applicationCommandPermissionsUpdate`. */

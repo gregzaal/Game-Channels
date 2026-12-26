@@ -10,6 +10,9 @@ import {
 import { startPostgres, type PgTestEnv } from '../test/pgContainer.js';
 import { MetricsCollector } from './metricsCollector.js';
 import { fakeLogger } from './testUtils.js';
+import type { Fleet } from '@game-channels/core';
+/** A second fleet. There is one today, and the column still keeps them apart. */
+const OTHER_FLEET = 'beta' as Fleet;
 
 /**
  * The collector against a real Postgres.
@@ -26,7 +29,7 @@ const NOW = new Date('2026-08-19T13:20:00Z');
 describe('MetricsCollector (integration)', () => {
   let env: PgTestEnv;
 
-  const build = (instanceId: string, fleet: 'beta' | 'prod' = 'beta'): MetricsCollector =>
+  const build = (instanceId: string, fleet: Fleet = OTHER_FLEET): MetricsCollector =>
     new MetricsCollector({
       metrics: new MetricsRepository(env.handle.db),
       runs: new JobRunRepository(env.handle.db),
@@ -162,7 +165,7 @@ describe('MetricsCollector (integration)', () => {
   it('runs the rollup once across two fleets, not once per fleet', async () => {
     await env.handle.db.insert(db.schema.guilds).values([{ guildId: 'g-1' }]);
 
-    const beta = build('i-beta', 'beta');
+    const beta = build('i-beta', OTHER_FLEET);
     const prod = build('i-prod', 'prod');
     await Promise.all([beta.tick(), prod.tick()]);
 
@@ -204,7 +207,7 @@ describe('MetricsCollector (integration)', () => {
   });
 
   it('writes nothing once the kill switch is set', async () => {
-    const flags = new RuntimeFlagsRepository(env.handle.db, 'beta');
+    const flags = new RuntimeFlagsRepository(env.handle.db, OTHER_FLEET);
     await flags.set(RUNTIME_FLAGS.METRICS_DISABLED, true, { actor: 'test' });
 
     const collector = build('i-1');
@@ -220,10 +223,10 @@ describe('MetricsCollector (integration)', () => {
    * collector off must not stop another reporting its own counters.
    */
   it('honours the kill switch per fleet', async () => {
-    const flags = new RuntimeFlagsRepository(env.handle.db, 'beta');
+    const flags = new RuntimeFlagsRepository(env.handle.db, OTHER_FLEET);
     await flags.set(RUNTIME_FLAGS.METRICS_DISABLED, true, { actor: 'test' });
 
-    const beta = build('i-beta', 'beta');
+    const beta = build('i-beta', OTHER_FLEET);
     const prod = build('i-prod', 'prod');
     beta.increment(METRICS.CHANNELS_CREATED, '', 5);
     prod.increment(METRICS.CHANNELS_CREATED, '', 7);
@@ -301,7 +304,7 @@ describe('MetricsCollector (integration)', () => {
    * watching.
    */
   it('writes nothing on shutdown while a kill switch is set', async () => {
-    const flags = new RuntimeFlagsRepository(env.handle.db, 'beta');
+    const flags = new RuntimeFlagsRepository(env.handle.db, OTHER_FLEET);
     await flags.set(RUNTIME_FLAGS.GLOBAL_PAUSE, true, { actor: 'test' });
 
     const collector = build('i-1');
