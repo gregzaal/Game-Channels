@@ -1,7 +1,13 @@
-import { DiscordAPIError, PermissionFlagsBits } from 'discord.js';
+import { DiscordAPIError, PermissionFlagsBits, REST, RESTEvents, type Client } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { INVITE_PERMISSIONS } from '../../discord/permissions.js';
-import { failureOf, findLost, missingEssentials, type ChannelInfo } from './discordActions.js';
+import {
+  failureOf,
+  findLost,
+  missingEssentials,
+  RestDiscordActions,
+  type ChannelInfo,
+} from './discordActions.js';
 
 const refusal = (code: number, status: number, errors?: unknown): DiscordAPIError =>
   new DiscordAPIError(
@@ -82,5 +88,55 @@ describe('missingEssentials', () => {
       'Manage Roles',
     ]);
     expect(missingEssentials(PermissionFlagsBits.Administrator)).toEqual([]);
+  });
+});
+
+describe('RestDiscordActions', () => {
+  it("lets whoever listens to the client's connection hear every refused request", async () => {
+    let requests = 0;
+    const rest = new REST({
+      invalidRequestWarningInterval: 1,
+      makeRequest: () => {
+        requests += 1;
+        const body = JSON.stringify({ code: 50013, message: 'Missing Permissions' });
+        const headers = { 'content-type': 'application/json' };
+        return Promise.resolve(new Response(body, { status: 403, headers }) as never);
+      },
+    });
+    const heard: string[] = [];
+    rest.on(RESTEvents.InvalidRequestWarning, () => heard.push('refused'));
+    rest.on(RESTEvents.Response, () => heard.push('answered'));
+    const discord = new RestDiscordActions({ rest, token: 'x' } as unknown as Client);
+    const refused = { ok: false, failure: { kind: 'forbidden' } };
+    // One of each kind of connection: reading, creating and renaming.
+    expect(await discord.getChannel('1', '2')).toEqual(refused);
+    expect(await discord.createRole('1', 'x', 'y')).toEqual(refused);
+    expect(await discord.editChannel('1', '2', { name: 'x' }, 'y')).toEqual(refused);
+    expect(requests).toBe(3);
+    expect(heard.filter((x) => x === 'refused')).toHaveLength(3);
+    expect(heard.filter((x) => x === 'answered')).toHaveLength(3);
+  });
+
+  it('knows how long a used up limit lasts, for the server it belongs to', async () => {
+    let remaining = 1;
+    const rest = new REST({
+      makeRequest: () => {
+        const headers = {
+          'x-ratelimit-limit': '10',
+          'x-ratelimit-remaining': String(remaining--),
+          'x-ratelimit-reset-after': '8.5',
+          'x-ratelimit-bucket': 'abc',
+        };
+        return Promise.resolve(new Response(null, { status: 204, headers }) as never);
+      },
+    });
+    const discord = new RestDiscordActions({ rest, token: 'x' } as unknown as Client);
+    const entry = { id: '5', type: 1, allow: 1024n, deny: 0n } as const;
+    await discord.putOverwrite('1', '2', entry, 'x');
+    expect(discord.cooldownMs('1')).toBe(0);
+    await discord.deleteOverwrite('1', '2', '5', 'x');
+    expect(discord.cooldownMs('1')).toBeGreaterThan(8000);
+    expect(discord.cooldownMs('1')).toBeLessThanOrEqual(8500);
+    expect(discord.cooldownMs('9')).toBe(0);
   });
 });

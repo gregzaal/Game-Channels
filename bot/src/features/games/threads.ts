@@ -11,8 +11,6 @@ import type { Result } from './discordActions.js';
 import type { OperationEngine } from './engine.js';
 
 const { createPrivateThreads, manageThreads, sendMessagesInThreads, addReactions } = PERMISSIONS;
-/** Off until the reconciler knows about threads. */
-export const THREADS_READY: boolean = false;
 const NEEDED = createPrivateThreads | manageThreads | sendMessagesInThreads;
 
 /**
@@ -27,7 +25,6 @@ export class Threads {
 
   /** Whether the bot may make threads in the server as a whole. */
   allowed(guildId: string): boolean {
-    if (!THREADS_READY) return false;
     const held = this.ctx.deps.discord.botPermissions(guildId) ?? 0n;
     return (held & PERMISSIONS.administrator) !== 0n || (held & NEEDED) === NEEDED;
   }

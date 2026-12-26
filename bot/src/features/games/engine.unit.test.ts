@@ -3,7 +3,7 @@ import { DiscordAPIError } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import { fakeLogger } from '../../runtime/testUtils.js';
 import { readPolicy } from './context.js';
-import { isOutage } from './engine.js';
+import { isOutage } from './outage.js';
 
 describe('isOutage', () => {
   const api = (status: number): Error =>

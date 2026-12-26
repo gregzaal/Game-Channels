@@ -118,9 +118,9 @@ export class Catalogue implements CatalogueLookup {
     if (items.length === 0) return;
     await this.deps.repo.learn(items);
     for (const item of items) {
-      const map = item.kind === 'name' ? this.names : this.applicationIds;
-      const key = item.kind === 'name' ? item.normName : item.applicationId;
-      if (!map.has(key)) map.set(key, item.gameId);
+      if (!this.applicationIds.has(item.applicationId)) {
+        this.applicationIds.set(item.applicationId, item.gameId);
+      }
     }
   }
 

@@ -241,6 +241,8 @@ export interface DashboardInput {
   missingPermissions?: string[];
   /** Channels being made now. */
   creating?: number;
+  /** An admin chose to do without the channel people pick their games in. */
+  directoryOff?: boolean;
   /** Whether games can be managed one by one, which needs /managegame. */
   managing?: boolean;
 }
@@ -288,6 +290,14 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
   );
   const spaceText = lines.join('\n');
   const settings = settingsLines(input.settings);
+  if (input.directoryOff) {
+    settings.push(
+      section(
+        '**#pick-your-games**\nTurned off. People can still use /join. If you bring it back, it appears within a few minutes.',
+        button(ids.setup.directory(), 'Bring it back'),
+      ),
+    );
+  }
   // Room for everything whose length varies, without the headings and a short list of
   // ignored apps.
   const room = MAX_TEXT - header.length - spaceText.length - textLength(settings) - 330;

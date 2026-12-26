@@ -1,7 +1,6 @@
 import type { OperationKind, OperationRow } from '@game-channels/core';
-import { DiscordAPIError, HTTPError, RateLimitError } from 'discord.js';
-import { BackgroundHaltedError } from '../../runtime/backgroundGate.js';
-import type { GamesContext } from './context.js';
+import { MembersNeededError, type GamesContext } from './context.js';
+import { isOutage } from './outage.js';
 
 /** What one step came to. Domain rows are already saved when a runner returns it. */
 export type StepResult =
@@ -24,23 +23,22 @@ export interface OperationRunner {
   onFailed(op: OperationRow, reason: string): Promise<void>;
 }
 
+/** Not done while the bot is on hold. They wait, and everything after them goes on. */
+const HELD: ReadonlySet<OperationKind> = new Set([
+  'promote',
+  'demote',
+  'split_category',
+  'thread_to_channel',
+  'archive',
+  'remove_unused',
+  'merge',
+  'delete',
+  'delete_archived',
+]);
+
 /** Waits after a failure that counts. One more failure after the last ends the operation. */
 const RETRY_MS = [5_000, 30_000, 120_000];
 const OUTAGE_MS = [5_000, 30_000, 120_000, 600_000];
-
-/** Discord or the network is at fault, so trying again later is right however long it takes. */
-export function isOutage(err: unknown): boolean {
-  if (err instanceof DiscordAPIError) return err.status >= 500 || err.status === 429;
-  if (err instanceof HTTPError || err instanceof RateLimitError) return true;
-  if (err instanceof BackgroundHaltedError) return true;
-  if (!(err instanceof Error)) return false;
-  const code = (err as { code?: unknown }).code;
-  return (
-    err.name === 'AbortError' ||
-    err.name === 'TimeoutError' ||
-    (typeof code === 'string' && /^(ECONN|ENOTFOUND|EAI_|ETIMEDOUT|EPIPE|UND_ERR)/.test(code))
-  );
-}
 
 interface GuildState {
   /** A turn is queued or running. */
@@ -110,9 +108,11 @@ export class OperationEngine {
     const { operations, logger } = this.ctx.deps;
     let op: OperationRow | undefined;
     try {
-      [op] = await operations.running(guildId);
-      if (!op) return Infinity;
-      if ((await this.ctx.policy()).paused) return 60_000;
+      const waiting = await operations.running(guildId);
+      if (waiting.length === 0) return Infinity;
+      const { paused, hold } = await this.ctx.policy();
+      op = paused ? undefined : waiting.find((o) => !(hold && HELD.has(o.kind)));
+      if (!op) return 60_000;
       const runner = this.runners.get(op.kind);
       const result: StepResult = runner
         ? await runner.run(op)
@@ -138,6 +138,8 @@ export class OperationEngine {
           return 0;
       }
     } catch (err) {
+      // The step runs again once they are known.
+      if (err instanceof MembersNeededError) throw err;
       return this.recover(guildId, state, op, err);
     }
   }

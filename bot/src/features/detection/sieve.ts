@@ -54,6 +54,11 @@ export interface SieveDeps {
 
 /** Adding a variant, its base game and resolving again takes two rounds at most. */
 const MAX_ROUNDS = 4;
+/**
+ * Names nobody has played before that one person can add in a day. Any program can report
+ * any name, and every bot keeps all of them in memory.
+ */
+export const NEW_NAMES_PER_DAY = 20;
 
 /**
  * Decides which candidates count, and for which game.
@@ -62,7 +67,14 @@ const MAX_ROUNDS = 4;
  * game is written anywhere, even as a name in the catalogue.
  */
 export class Sieve {
+  /** How many names each person has added today. */
+  private readonly added = new Map<string, number>();
+
   constructor(private readonly deps: SieveDeps) {}
+
+  startDay(): void {
+    this.added.clear();
+  }
 
   /** @param isDone whether this person was already counted for this game. */
   async sift(
@@ -84,6 +96,7 @@ export class Sieve {
     for (let round = 0; todo.length > 0 && round < MAX_ROUNDS; round += 1) {
       const create = new Map<string, NewCatalogueGame>();
       const again: Candidate[] = [];
+      const adding = new Map<string, number>();
       for (const candidate of todo) {
         const { guildId, userId, game, member } = candidate;
         const who = tracking.get(guildId);
@@ -106,27 +119,27 @@ export class Sieve {
         }
 
         if (found.kind === 'create') {
+          const total = (adding.get(userId) ?? this.added.get(userId) ?? 0) + found.games.length;
+          if (total > NEW_NAMES_PER_DAY) continue;
+          adding.set(userId, total);
           for (const each of found.games) create.set(each.normName, each);
           again.push(candidate);
           continue;
         }
         const { gameId, guildGameId, newAlias } = found;
         counted.push({ guildId, userId, gameId, guildGameId, newAlias });
-        for (const fact of found.learn) {
-          learned.set(
-            `${fact.kind}:${'normName' in fact ? fact.normName : fact.applicationId}`,
-            fact,
-          );
-        }
+        if (found.learn) learned.set(found.learn.applicationId, found.learn);
       }
       if (create.size > 0) await catalogue.observe([...create.values()]);
+      // Only now, so that a database failure doesn't use up what someone may add.
+      for (const [userId, total] of adding) this.added.set(userId, total);
       todo = again;
     }
     try {
       await catalogue.learn([...learned.values()]);
     } catch (err) {
-      // Only makes the next sighting quicker to recognise, so it must not cost this one.
-      this.deps.logger.warn({ err }, 'could not store new names for known games');
+      // Only helps to recognise a later sighting, so it must not cost this one.
+      this.deps.logger.warn({ err }, 'could not store new ids for known games');
     }
     return { counted, unknown };
   }

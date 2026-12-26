@@ -284,6 +284,11 @@ export const guildGames = pgTable(
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     /** An admin pressed Keep on a notice, so this archive is never deleted for its age. */
     keepArchive: boolean('keep_archive').notNull().default(false),
+    /**
+     * For a channel that a person made: the roles and bots that saw it until the bot made it
+     * private, so that an admin can be told, or it can be undone.
+     */
+    hiddenFrom: jsonb('hidden_from').$type<{ roles: string[]; bots: string[] }>(),
   },
   (t) => [
     index('guild_games_guild_state_idx').on(t.guildId, t.state),

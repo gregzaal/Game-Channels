@@ -94,9 +94,16 @@ export class GuildDispatcher {
    * Always as background work. A queue runs its tasks in whatever context started it, so
    * without this one interaction would mark every task behind it as interactive. The
    * interaction router marks its own task from the inside.
+   *
+   * @param options.urgent someone waits for the answer, so it goes ahead of queued work
    */
-  dispatch<T>(guildId: string, name: string, task: Task<T>): Promise<T> {
-    return this.queueFor(guildId).enqueue(name, () => runBackground(task));
+  dispatch<T>(
+    guildId: string,
+    name: string,
+    task: Task<T>,
+    options?: { urgent?: boolean },
+  ): Promise<T> {
+    return this.queueFor(guildId).enqueue(name, () => runBackground(task), options);
   }
 
   /**

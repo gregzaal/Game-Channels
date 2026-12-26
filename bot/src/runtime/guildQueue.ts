@@ -6,6 +6,7 @@ export type Task<T> = () => Promise<T>;
 
 interface QueuedTask {
   readonly name: string;
+  readonly urgent: boolean;
   readonly run: () => Promise<unknown>;
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason: unknown) => void;
@@ -66,7 +67,8 @@ export const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000;
  * A serial, ordered, fault-isolated work queue for a single guild (actor-style).
  *
  * Guarantees:
- * - **Ordering:** tasks run one at a time, FIFO, per guild.
+ * - **Ordering:** tasks run one at a time, FIFO, per guild. Urgent ones go ahead of the others
+ *   that wait, so that a person waits for one task at most and not for a backlog.
  * - **Fault isolation:** a thrown task error rejects only that task's promise,
  *   is logged with guild context, and never crashes the process or blocks the
  *   next task.
@@ -133,13 +135,16 @@ export class GuildQueue {
    * Enqueues a task and returns a promise for its result. Rejections are
    * isolated to the returned promise.
    */
-  enqueue<T>(name: string, run: Task<T>): Promise<T> {
+  enqueue<T>(name: string, run: Task<T>, options: { urgent?: boolean } = {}): Promise<T> {
     if (this.draining) {
       return Promise.reject(new Error(`Queue for guild ${this.guildId} is draining`));
     }
     return new Promise<T>((resolve, reject) => {
-      this.tasks.push({
+      const urgent = options.urgent ?? false;
+      const behind = urgent ? this.tasks.findIndex((t) => !t.urgent) : -1;
+      this.tasks.splice(behind === -1 ? this.tasks.length : behind, 0, {
         name,
+        urgent,
         run: run as () => Promise<unknown>,
         resolve: resolve as (value: unknown) => void,
         reject,

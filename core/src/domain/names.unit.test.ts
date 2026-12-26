@@ -92,6 +92,49 @@ describe('cleanGameName', () => {
     expect(cleanGameName('@@everyoneeveryone')).not.toContain('@everyone');
   });
 
+  it.each([
+    'Get skins https:/(t(r)m)/evil.com/x',
+    'https:/(t(t(r)m)m)/evil.com',
+    'https:/™/evil.com',
+    'https ://evil.com',
+    '1https://evil.com',
+    'éhttps://evil.com',
+    '[free](https://evil.com)',
+    'xdiscord.g™g/abc',
+  ])('leaves no link in %j', (raw) => {
+    expect(cleanGameName(raw) ?? '').not.toMatch(/:\/\/|discord\.gg\//);
+  });
+
+  it('keeps no more than three marks on a letter', () => {
+    expect(cleanGameName(`Z${'\u0335'.repeat(40)}algo`)).toBe('Z\u0335\u0335\u0335algo');
+    for (const name of ['हिंदी', 'ที่นี่', 'Tiếng Việt', '1️⃣ Game']) {
+      expect(cleanGameName(name)).toBe(name.normalize('NFC'));
+    }
+  });
+
+  it('cleans whatever pieces a name is put together from, in one go', () => {
+    const pieces = (
+      'https http : / // :// www. evil.com discord .gg /x ™ (tm) (r) ( ) t r m c < @ ! & # > ' +
+      '<@ 123 everyone here <t: :R> \\ [ ] * _ 1 é \u0301 \u0335\u0335 \u200b \u202e 🎮 , a'
+    ).split(' ');
+    pieces.push(' ', '\n');
+    // A fixed sequence, so that a failure can be repeated.
+    let seed = 1;
+    const pick = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    for (let i = 0; i < 50_000; i++) {
+      const raw = Array.from({ length: 1 + pick(14) }, () => pieces[pick(pieces.length)]).join('');
+      const clean = cleanGameName(raw);
+      if (clean === null) continue;
+      expect(cleanGameName(clean), raw).toBe(clean);
+      for (const shown of [clean, markdownGameName(clean)]) {
+        expect(shown, raw).not.toMatch(
+          /:\/\/|discord\.gg\/|@everyone|@here|<@[!&]?\d+>|\p{M}{4}|[\u200b\u202e\n]/iu,
+        );
+      }
+      expect(clean.length).toBeLessThanOrEqual(MAX_GAME_NAME);
+    }
+  });
+
   it.each(['', '   ', '\u200b\u2800', '™', '<@123>', 'https://example.com'])(
     'is null for %j',
     (raw) => {

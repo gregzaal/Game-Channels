@@ -7,13 +7,20 @@ import { checkMessage, checkModal, list, longName, snowflake } from '../../ui/te
 import { deleteNoticeView } from '../../ui/views/updates.js';
 import { message, text } from '../../ui/components.js';
 import { createManage } from './index.js';
-import { CardPermissions, type CommandPermissions } from './permissions.js';
+import {
+  CARD_RULE,
+  CardPermissions,
+  PANEL_RULE,
+  SETUP_RULE,
+  type CommandPermissions,
+  type Rule,
+} from './permissions.js';
 import type { Done, ManageService, SuggestionResult } from './types.js';
 
-const MANAGE = PermissionFlagsBits.ManageChannels;
-/** A moderator pressing on a public card, and on a panel only they see. */
+const MANAGE = PermissionFlagsBits.ManageChannels | PermissionFlagsBits.ManageGuild;
+/** An admin pressing on a public card, and on a panel only they see. */
 const PUBLIC: FakeOptions = { permissions: MANAGE };
-const PANEL: FakeOptions = { ephemeral: true };
+const PANEL: FakeOptions = { permissions: MANAGE, ephemeral: true };
 
 /** A server with some games, a suggestion card, a quiet report and a problem card. */
 function fakeService(count = 3) {
@@ -152,7 +159,7 @@ function setup(count?: number, options: { blocked?: boolean; grants?: CommandPer
     dashboard: async () => message([text('the dashboard')]),
     source: {
       applicationId: 'app',
-      setupCommandId: () => 'setup-command',
+      commandId: (name) => `${name}-command`,
       fetch: async () => options.grants ?? [],
     },
   });
@@ -215,17 +222,17 @@ describe('every button and form', () => {
     }
   });
 
-  it.each(EVERY)(
-    'refuses an ordinary member on a public message: %s %s',
-    async (kind, id, f, v) => {
-      const t = setup();
-      const sent = await t.run(kind, id, { ...options(f, v), permissions: 0n });
+  // Members have private messages too, so one says nothing about who may press.
+  it.each(EVERY)('refuses an ordinary member: %s %s', async (kind, id, f, v) => {
+    const t = setup();
+    for (const ephemeral of [false, true]) {
+      const sent = await t.run(kind, id, { ...options(f, v), permissions: 0n, ephemeral });
       expect(sent.said()).toContain("don't have permission");
       expect(sent.shown).toEqual([]);
-      for (const method of Object.values(t.service)) expect(method).not.toHaveBeenCalled();
-      expect(t.settings.change).not.toHaveBeenCalled();
-    },
-  );
+    }
+    for (const method of Object.values(t.service)) expect(method).not.toHaveBeenCalled();
+    expect(t.settings.change).not.toHaveBeenCalled();
+  });
 
   it.each(EVERY)('does nothing in a blocked server: %s %s', async (kind, id, f, v) => {
     const t = setup(3, { blocked: true });
@@ -446,23 +453,24 @@ describe('the notice before old archives are deleted', () => {
   });
 });
 
-describe('who may use a card', () => {
+describe('who may press', () => {
   const press = { user: { id: USER }, member: { roles: ['mods'] } };
-  const allows = (grants: CommandPermissions[]) =>
-    new CardPermissions({
-      applicationId: 'app',
-      setupCommandId: () => 'cmd',
-      fetch: async () => grants,
-    }).allows(press as never, GUILD);
   const role = (id: string, permission: boolean) => ({ id, type: 1, permission });
   const user = (permission: boolean) => ({ id: USER, type: 2, permission });
+  const source = (fetch: () => Promise<CommandPermissions[]>) => ({
+    applicationId: 'app',
+    commandId: (name: string) => name,
+    fetch,
+  });
+  const allows = (grants: CommandPermissions[], rule?: Rule) =>
+    new CardPermissions(source(async () => grants)).allows(press as never, GUILD, rule);
 
   it('follows the Integrations settings for /setup', async () => {
     expect(await allows([])).toBe(false);
-    expect(await allows([{ id: 'cmd', permissions: [role('mods', true)] }])).toBe(true);
-    expect(await allows([{ id: 'cmd', permissions: [role('others', true)] }])).toBe(false);
-    expect(await allows([{ id: 'cmd', permissions: [role(GUILD, true)] }])).toBe(true);
-    expect(await allows([{ id: 'cmd', permissions: [role('mods', true), user(false)] }])).toBe(
+    expect(await allows([{ id: 'setup', permissions: [role('mods', true)] }])).toBe(true);
+    expect(await allows([{ id: 'setup', permissions: [role('others', true)] }])).toBe(false);
+    expect(await allows([{ id: 'setup', permissions: [role(GUILD, true)] }])).toBe(true);
+    expect(await allows([{ id: 'setup', permissions: [role('mods', true), user(false)] }])).toBe(
       false,
     );
     expect(await allows([{ id: 'app', permissions: [role('mods', true)] }])).toBe(true);
@@ -470,23 +478,60 @@ describe('who may use a card', () => {
     expect(
       await allows([
         { id: 'app', permissions: [role('mods', true)] },
-        { id: 'cmd', permissions: [role('mods', false)] },
+        { id: 'setup', permissions: [role('mods', false)] },
       ]),
     ).toBe(false);
   });
 
-  it('keeps the answer until it is told of a change', async () => {
-    const fetch = vi.fn(async () => []);
-    const permissions = new CardPermissions({
-      applicationId: 'app',
-      setupCommandId: () => 'cmd',
-      fetch,
-    });
+  it('takes a grant for /managegame for the panel only', async () => {
+    const grant = [{ id: 'managegame', permissions: [role('mods', true)] }];
+    expect(await allows(grant, PANEL_RULE)).toBe(true);
+    expect(await allows(grant, CARD_RULE)).toBe(false);
+    expect(await allows(grant, SETUP_RULE)).toBe(false);
+  });
+
+  it('wants Manage Server for the parts of /setup', async () => {
+    const t = setup();
+    const moderator = { permissions: PermissionFlagsBits.ManageChannels };
+    for (const id of [ids.setup.purge(), ids.setup.space()]) {
+      expect((await t.run('button', id, moderator)).said()).toContain("don't have permission");
+    }
+    expect((await t.run('button', ids.mg.open(1), moderator)).said()).toContain('Game 1');
+  });
+
+  it('keeps the answer until told of a change, and keeps the old one if Discord fails', async () => {
+    const fetch = vi.fn(async () => [{ id: 'setup', permissions: [role('mods', true)] }]);
+    const permissions = new CardPermissions(source(fetch));
     await permissions.allows(press as never, GUILD);
     await permissions.allows(press as never, GUILD);
     expect(fetch).toHaveBeenCalledOnce();
     permissions.invalidate(GUILD);
-    await permissions.allows(press as never, GUILD);
+    fetch.mockRejectedValueOnce(new Error('503'));
+    expect(await permissions.allows(press as never, GUILD)).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  // Regression: five failed lookups used to open the server's circuit breaker.
+  it('can not be used to pause the server while Discord fails', async () => {
+    const manage = createManage({
+      service: fakeService().service,
+      settings: { get: vi.fn(), change: vi.fn() },
+      dashboard: vi.fn(),
+      managing: true,
+      source: source(async () => {
+        throw new Error('503');
+      }),
+    });
+    const other: Feature = {
+      name: 'x',
+      buttons: { ok: { run: ({ respond }) => respond.reply({ content: 'fine' }) } },
+    };
+    const t = testRouter([...manage.features, other]);
+    for (let n = 0; n < 8; n += 1) {
+      const sent = await t.run('button', ids.problem.recreate(1));
+      expect(sent.said()).toContain('could not check your permissions');
+    }
+    expect((await t.run('button', 'gc:x:ok')).said()).toContain('fine');
+    expect(t.dispatcher.trippedCount()).toBe(0);
   });
 });

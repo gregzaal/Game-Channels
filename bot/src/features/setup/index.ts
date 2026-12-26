@@ -40,7 +40,7 @@ import { problemView } from '../../ui/views/updates.js';
 import { welcomeCardView } from '../../ui/views/welcomeMessage.js';
 import type { Detector } from '../detection/index.js';
 import type { GamesService } from '../games/service.js';
-import type { CardPermissions } from '../manage/index.js';
+import { ADD_GAME_RULE, SETUP_RULE, WELCOME_RULE, type CardPermissions } from '../manage/index.js';
 import { guardAll } from '../manage/shared.js';
 import { addGameParts, type AddGameDeps } from './addGame.js';
 import { setupHome, type DashboardDeps } from './dashboard.js';
@@ -51,8 +51,10 @@ export interface SetupDeps extends DashboardDeps, AddGameDeps {
   catalogue: Pick<Catalogue, 'common' | 'get'> & AddGameDeps['catalogue'];
   presence: Pick<PresenceReader, 'isSynced'>;
   detector: Pick<Detector, 'playingNow'>;
-  games: Pick<GamesService, 'switchOn' | 'setPaused'> &
-    DashboardDeps['games'] &
+  games: Pick<GamesService, 'switchOn' | 'setPaused'> & {
+    /** Does nothing if it isn't off. */
+    bringBackDirectory(guildId: string): Promise<void>;
+  } & DashboardDeps['games'] &
     AddGameDeps['games'];
   /** Who may press a button that everyone can see, such as "Set up" on the greeting. */
   permissions: Pick<CardPermissions, 'allows'>;
@@ -176,53 +178,72 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
       },
       adding.command,
     ],
-    buttons: guardAll(deps, {
-      ...adding.buttons,
-      open: { run: opened },
-      back: { run: async ({ guildId, respond }) => respond.update(await home(guildId)) },
-      rules: opens(rulesModal),
-      members: opens(membersModal),
-      customize: opens((settings) => welcomeModal(settings.welcome)),
-      welcome: {
-        run: async ({ interaction, guildId, args, respond }) => {
-          await deps.changes.change(guildId, { welcome: { enabled: args[0] === 'on' } });
-          await respond.update(await screen(interaction, guildId));
+    buttons: {
+      ...guardAll(deps, adding.buttons, ADD_GAME_RULE),
+      ...guardAll(
+        deps,
+        {
+          open: { run: opened },
+          back: { run: async ({ guildId, respond }) => respond.update(await home(guildId)) },
+          rules: opens(rulesModal),
+          members: opens(membersModal),
+          pause: {
+            run: async ({ guildId, args, respond }) => {
+              await deps.games.setPaused(guildId, args[0] === 'on');
+              await respond.update(await home(guildId));
+            },
+          },
+          directory: {
+            run: async ({ guildId, respond }) => {
+              await deps.games.bringBackDirectory(guildId);
+              await respond.update(await home(guildId));
+            },
+          },
+          preview: {
+            run: async ({ interaction, guildId, respond }) => {
+              const key = keyOf(guildId, interaction);
+              await respond.update(await preview(guildId, key, sessions.get(key)?.chosen ?? null));
+            },
+          },
+          on: {
+            run: async ({ interaction, guildId, respond, logger }) => {
+              const show = async (progress: { done: number; total: number }): Promise<void> => {
+                try {
+                  const working = progress.done < progress.total;
+                  await respond.update(working ? setupWorkingView(progress) : await home(guildId));
+                } catch (err) {
+                  // Mostly because the message was closed. The channels are made all the same.
+                  logger.debug({ err }, 'could not show progress');
+                }
+              };
+              const progress = await deps.games.switchOn({
+                guildId,
+                // From the message, so that what is created is what the admin sees.
+                catalogueIds: [...tickedIn(interaction.message)].flatMap(([, games]) => [...games]),
+                onProgress: (now) => void show(now),
+              });
+              sessions.delete(keyOf(guildId, interaction));
+              await show(progress);
+            },
+          },
         },
-      },
-      pause: {
-        run: async ({ guildId, args, respond }) => {
-          await deps.games.setPaused(guildId, args[0] === 'on');
-          await respond.update(await home(guildId));
+        SETUP_RULE,
+      ),
+      // Also on the card of /welcome-message.
+      ...guardAll(
+        deps,
+        {
+          customize: opens((settings) => welcomeModal(settings.welcome)),
+          welcome: {
+            run: async ({ interaction, guildId, args, respond }) => {
+              await deps.changes.change(guildId, { welcome: { enabled: args[0] === 'on' } });
+              await respond.update(await screen(interaction, guildId));
+            },
+          },
         },
-      },
-      preview: {
-        run: async ({ interaction, guildId, respond }) => {
-          const key = keyOf(guildId, interaction);
-          await respond.update(await preview(guildId, key, sessions.get(key)?.chosen ?? null));
-        },
-      },
-      on: {
-        run: async ({ interaction, guildId, respond, logger }) => {
-          const show = async (progress: { done: number; total: number }): Promise<void> => {
-            try {
-              const working = progress.done < progress.total;
-              await respond.update(working ? setupWorkingView(progress) : await home(guildId));
-            } catch (err) {
-              // Mostly because the message was closed. The channels are made all the same.
-              logger.debug({ err }, 'could not show progress');
-            }
-          };
-          const progress = await deps.games.switchOn({
-            guildId,
-            // From the message, so that what is created is what the admin sees.
-            catalogueIds: [...tickedIn(interaction.message)].flatMap(([, games]) => [...games]),
-            onProgress: (now) => void show(now),
-          });
-          sessions.delete(keyOf(guildId, interaction));
-          await show(progress);
-        },
-      },
-    }),
+        WELCOME_RULE,
+      ),
+    },
     selects: guardAll(
       deps,
       Object.fromEntries(
@@ -247,12 +268,19 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
           } satisfies NonNullable<Feature['selects']>[string],
         ]),
       ),
+      SETUP_RULE,
     ),
-    modals: guardAll(deps, {
-      ...adding.modals,
-      'save-rules': saves(parseRules, (rules) => rules),
-      'save-members': saves(parseMembers, (members) => members),
-    }),
+    modals: {
+      ...guardAll(deps, adding.modals, ADD_GAME_RULE),
+      ...guardAll(
+        deps,
+        {
+          'save-rules': saves(parseRules, (rules) => rules),
+          'save-members': saves(parseMembers, (members) => members),
+        },
+        SETUP_RULE,
+      ),
+    },
   };
   const welcome: Feature = {
     name: 'welcome',
@@ -270,9 +298,11 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
         },
       },
     ],
-    modals: guardAll(deps, {
-      save: saves(parseWelcome, (changed) => ({ welcome: changed })),
-    }),
+    modals: guardAll(
+      deps,
+      { save: saves(parseWelcome, (changed) => ({ welcome: changed })) },
+      WELCOME_RULE,
+    ),
   };
   return { setup, welcome };
 }

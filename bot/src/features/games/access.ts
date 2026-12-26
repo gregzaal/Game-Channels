@@ -16,9 +16,6 @@ import {
 import type { GamesContext } from './context.js';
 import type { Failure, Result } from './discordActions.js';
 
-/** Single writes in one queue turn. Discord allows about one a second on a channel. */
-export const WRITES_PER_TURN = 8;
-
 const VIEW = PERMISSIONS.viewChannel;
 const JOINED = 'Joined the game';
 const LEFT = 'Left the game';
@@ -70,6 +67,14 @@ export class AccessWriter {
         .filter((o) => o.type === OVERWRITE_MEMBER && o.id !== botId && (o.allow & VIEW) !== 0n)
         .map((o) => o.id),
     );
+  }
+
+  /** Roles, without `@everyone` and the game's own, whose holders see the channel. */
+  otherRoles(game: GuildGameRow, overwrites: readonly Overwrite[]): string[] {
+    return overwrites
+      .filter((o) => o.type === OVERWRITE_ROLE && (o.allow & VIEW) !== 0n)
+      .map((o) => o.id)
+      .filter((id) => id !== game.guildId && id !== game.roleId);
   }
 
   private cached(game: GuildGameRow): Overwrite[] | undefined {
@@ -153,17 +158,25 @@ export class AccessWriter {
    * Every waiting change of a game. A few go one by one. Where people have entries of their
    * own, more go as one edit of the whole list, read just before.
    *
-   * @param repair also puts back everything else that keeps the channel private, first
+   * @param repair also puts back everything else that keeps the channel private, first, and
+   *   takes View from these people and roles
    */
-  async sync(game: GuildGameRow, options: { repair?: boolean } = {}): Promise<SyncResult> {
+  async sync(
+    game: GuildGameRow,
+    options: { repair?: { hide?: string[]; hideRoles?: string[] } } = {},
+  ): Promise<SyncResult> {
     const rows = (await this.ctx.deps.memberships.ofGame(game.id)).filter(
       (r) => r.state === 'joining' || r.state === 'leaving',
     );
     const byRole = hasRoleAccess(game);
     if (options.repair && game.accessMode !== 'thread') {
+      const { hide = [], hideRoles = [] } = options.repair;
+      const change = byRole ? { show: [], hide: [] } : waiting(rows);
       const result = await this.write(game, {
         showRole: byRole ? game.roleId : null,
-        ...(byRole ? {} : waiting(rows)),
+        show: change.show,
+        hide: [...change.hide, ...hide],
+        hideRoles,
         lock: game.state === 'archived',
       });
       if (!result.ok) return result;
@@ -173,11 +186,12 @@ export class AccessWriter {
 
     const oneByOne = byRole || game.accessMode === 'thread' || rows.length <= SINGLE_WRITE_MAX;
     if (!oneByOne) return this.write(game, waiting(rows));
-    for (const row of rows.slice(0, WRITES_PER_TURN)) {
+    for (const [writes, row] of rows.entries()) {
+      if (this.ctx.isEnough(game.guildId, writes)) return { ok: true, more: true };
       const result = await this.change(game, row);
       if (!result.ok && result.failure.kind !== 'unknown_member') return result;
     }
-    return { ok: true, more: rows.length > WRITES_PER_TURN };
+    return { ok: true, more: false };
   }
 
   /**
@@ -238,7 +252,7 @@ export class AccessWriter {
     let move = parentId !== undefined && fresh.value.parentId !== parentId;
     let writes = 0;
     for (const write of plan.writes) {
-      if (writes++ >= WRITES_PER_TURN) {
+      if (this.ctx.isEnough(guildId, writes++)) {
         return { ok: true, more: true, overwrites: [...now.values()] };
       }
       if (write.kind === 'replace_all') {
@@ -277,7 +291,7 @@ export class AccessWriter {
   }
 }
 
-function waiting(rows: readonly MembershipRecord[]): Pick<OverwriteChange, 'show' | 'hide'> {
+function waiting(rows: readonly MembershipRecord[]): { show: string[]; hide: string[] } {
   const inState = (state: string) => rows.filter((r) => r.state === state).map((r) => r.userId);
   return { show: inState('joining'), hide: inState('leaving') };
 }

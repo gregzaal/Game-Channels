@@ -121,6 +121,8 @@ export interface DiscordActions {
 
   /** Null while Discord hasn't sent the server, which says nothing about what is in it. */
   cachedChannels(guildId: string): ChannelInfo[] | null;
+  /** How long until Discord takes another change to who sees a channel or has a role. */
+  cooldownMs(guildId: string): number;
   /** Every role, `@everyone` included, or null as above. */
   cachedRoleIds(guildId: string): ReadonlySet<string> | null;
   cachedRoles(guildId: string): RoleInfo[] | null;
@@ -394,14 +396,20 @@ const MEMBERS_PER_PAGE = 1000;
 const WEEK_MINUTES = 10_080;
 /** Waiting longer than this for a rename would hold up the server's queue. */
 const RENAME_WAIT_MS = 10_000;
+const REQUEST_MS = 8_000;
 
 const DIRECTORY_NAME = 'pick-your-games';
 const DIRECTORY_MARK = markOf(ids.dir.choose());
 
 /** The real thing, over the client's REST connection and cache. */
 export class RestDiscordActions implements DiscordActions {
+  private working: REST | undefined;
   private once: REST | undefined;
   private impatient: REST | undefined;
+  /** Per channel, or per server for roles: when the limit that was used up is over. */
+  private readonly usedUp = new Map<string, { guildId: string; until: number }>();
+  /** The answer to a request says for which channel, but not for which server. */
+  private readonly guildOf = new Map<string, string>();
 
   constructor(private readonly client: Client) {}
 
@@ -409,6 +417,14 @@ export class RestDiscordActions implements DiscordActions {
     const id = this.client.user?.id;
     if (!id) throw new Error('Not connected to Discord yet');
     return id;
+  }
+
+  /**
+   * For everything else. The server's queue waits for these, and so do its members, so it
+   * gives up sooner than the client's own.
+   */
+  private get rest(): REST {
+    return (this.working ??= this.connection({ retries: 1, timeout: REQUEST_MS }));
   }
 
   /** For requests that create something. It has no retries, see {@link DiscordActions}. */
@@ -439,7 +455,31 @@ export class RestDiscordActions implements DiscordActions {
         (rest as unknown as { emit(name: string, ...args: unknown[]): void }).emit(event, ...args);
       });
     }
+    own.on(RESTEvents.Response, ({ path }, { headers }) => this.noteLimit(path, headers));
     return own.setToken(token ?? '');
+  }
+
+  private noteLimit(path: string, headers: { get(name: string): string | null }): void {
+    const [, id, what] =
+      /^\/(?:channels|guilds)\/(\d+)\/(permissions|thread-members|members\/\d+\/roles)\//.exec(
+        path,
+      ) ?? [];
+    if (!id || !what) return;
+    const guildId = what.startsWith('members') ? id : this.guildOf.get(id);
+    const seconds = Number(headers.get('x-ratelimit-reset-after'));
+    if (guildId && headers.get('x-ratelimit-remaining') === '0' && seconds > 0) {
+      this.usedUp.set(id, { guildId, until: Date.now() + seconds * 1000 });
+    }
+  }
+
+  cooldownMs(guildId: string): number {
+    const now = Date.now();
+    let until = now;
+    for (const [id, limit] of this.usedUp) {
+      if (limit.until <= now) this.usedUp.delete(id);
+      else if (limit.guildId === guildId) until = Math.max(until, limit.until);
+    }
+    return until - now;
   }
 
   private guild(guildId: string) {
@@ -506,19 +546,19 @@ export class RestDiscordActions implements DiscordActions {
   async commandPermissions(guildId: string): Promise<CommandPermissions[]> {
     const applicationId = this.client.application?.id ?? this.botId;
     const route = Routes.guildApplicationCommandsPermissions(applicationId, guildId);
-    return commandPermissionsSchema.parse(await this.client.rest.get(route));
+    return commandPermissionsSchema.parse(await this.rest.get(route));
   }
 
   listChannels(guildId: string): Promise<Result<ChannelInfo[]>> {
     return attempt(async () => {
-      const list = (await this.client.rest.get(Routes.guildChannels(guildId))) as AnyChannel[];
+      const list = (await this.rest.get(Routes.guildChannels(guildId))) as AnyChannel[];
       return list.map(fromApi);
     });
   }
 
   getChannel(guildId: string, channelId: string): Promise<Result<ChannelInfo>> {
     return attempt(async () =>
-      this.remember(guildId, (await this.client.rest.get(Routes.channel(channelId))) as AnyChannel),
+      this.remember(guildId, (await this.rest.get(Routes.channel(channelId))) as AnyChannel),
     );
   }
 
@@ -552,7 +592,7 @@ export class RestDiscordActions implements DiscordActions {
     reason: string,
   ): Promise<Result<ChannelInfo>> {
     checkEntries(edit.overwrites);
-    const rest = edit.name === undefined ? this.client.rest : this.renaming;
+    const rest = edit.name === undefined ? this.rest : this.renaming;
     return attempt(async () =>
       this.remember(
         guildId,
@@ -571,19 +611,20 @@ export class RestDiscordActions implements DiscordActions {
   deleteChannel(_guildId: string, channelId: string, reason: string): Promise<Result> {
     return gone(
       attempt(async () => {
-        await this.client.rest.delete(Routes.channel(channelId), { reason });
+        await this.rest.delete(Routes.channel(channelId), { reason });
       }),
     );
   }
 
   putOverwrite(
-    _guildId: string,
+    guildId: string,
     channelId: string,
     { id, type, allow, deny }: Overwrite,
     reason: string,
   ): Promise<Result> {
+    this.guildOf.set(channelId, guildId);
     return attempt(async () => {
-      await this.client.rest.put(Routes.channelPermission(channelId, id), {
+      await this.rest.put(Routes.channelPermission(channelId, id), {
         reason,
         body: { type, allow: allow.toString(), deny: deny.toString() },
       });
@@ -591,13 +632,14 @@ export class RestDiscordActions implements DiscordActions {
   }
 
   async deleteOverwrite(
-    _guildId: string,
+    guildId: string,
     channelId: string,
     id: string,
     reason: string,
   ): Promise<Result> {
+    this.guildOf.set(channelId, guildId);
     const result = await attempt(async () => {
-      await this.client.rest.delete(Routes.channelPermission(channelId, id), { reason });
+      await this.rest.delete(Routes.channelPermission(channelId, id), { reason });
     });
     const absent = !result.ok && result.failure.kind === 'unknown_member';
     return absent ? { ok: true, value: undefined } : result;
@@ -609,7 +651,7 @@ export class RestDiscordActions implements DiscordActions {
     reason: string,
   ): Promise<Result> {
     return attempt(async () => {
-      await this.client.rest.patch(Routes.guildChannels(guildId), { reason, body: positions });
+      await this.rest.patch(Routes.guildChannels(guildId), { reason, body: positions });
     });
   }
 
@@ -617,7 +659,7 @@ export class RestDiscordActions implements DiscordActions {
 
   listRoles(guildId: string): Promise<Result<RoleInfo[]>> {
     return attempt(async () =>
-      ((await this.client.rest.get(Routes.guildRoles(guildId))) as APIRole[]).map(fromRole),
+      ((await this.rest.get(Routes.guildRoles(guildId))) as APIRole[]).map(fromRole),
     );
   }
 
@@ -634,40 +676,40 @@ export class RestDiscordActions implements DiscordActions {
 
   renameRole(guildId: string, roleId: string, name: string, reason: string): Promise<Result> {
     return attempt(async () => {
-      await this.client.rest.patch(Routes.guildRole(guildId, roleId), { reason, body: { name } });
+      await this.rest.patch(Routes.guildRole(guildId, roleId), { reason, body: { name } });
     });
   }
 
   deleteRole(guildId: string, roleId: string, reason: string): Promise<Result> {
     return gone(
       attempt(async () => {
-        await this.client.rest.delete(Routes.guildRole(guildId, roleId), { reason });
+        await this.rest.delete(Routes.guildRole(guildId, roleId), { reason });
       }),
     );
   }
 
   grantRole(guildId: string, userId: string, roleId: string, reason: string): Promise<Result> {
     return attempt(async () => {
-      await this.client.rest.put(Routes.guildMemberRole(guildId, userId, roleId), { reason });
+      await this.rest.put(Routes.guildMemberRole(guildId, userId, roleId), { reason });
     });
   }
 
   revokeRole(guildId: string, userId: string, roleId: string, reason: string): Promise<Result> {
     return attempt(async () => {
-      await this.client.rest.delete(Routes.guildMemberRole(guildId, userId, roleId), { reason });
+      await this.rest.delete(Routes.guildMemberRole(guildId, userId, roleId), { reason });
     });
   }
 
   memberRoles(guildId: string, userId: string): Promise<Result<string[]>> {
     return attempt(async () => {
       const route = Routes.guildMember(guildId, userId);
-      return ((await this.client.rest.get(route)) as APIGuildMember).roles;
+      return ((await this.rest.get(route)) as APIGuildMember).roles;
     });
   }
 
   listMembers(guildId: string, after: string): Promise<Result<MemberRoles[]>> {
     return attempt(async () => {
-      const page = (await this.client.rest.get(Routes.guildMembers(guildId), {
+      const page = (await this.rest.get(Routes.guildMembers(guildId), {
         query: new URLSearchParams({ limit: String(MEMBERS_PER_PAGE), after }),
       })) as APIGuildMember[];
       return page.map((m) => ({ userId: m.user.id, bot: m.user.bot ?? false, roles: m.roles }));
@@ -699,7 +741,7 @@ export class RestDiscordActions implements DiscordActions {
 
   getThread(_guildId: string, threadId: string): Promise<Result<ThreadInfo>> {
     return attempt(async () =>
-      fromThread((await this.client.rest.get(Routes.channel(threadId))) as APIThreadChannel),
+      fromThread((await this.rest.get(Routes.channel(threadId))) as APIThreadChannel),
     );
   }
 
@@ -709,7 +751,7 @@ export class RestDiscordActions implements DiscordActions {
     edit: { archived?: boolean; locked?: boolean; name?: string },
     reason: string,
   ): Promise<Result> {
-    const rest = edit.name === undefined ? this.client.rest : this.renaming;
+    const rest = edit.name === undefined ? this.rest : this.renaming;
     return attempt(async () => {
       await rest.patch(Routes.channel(threadId), { reason, body: edit });
     });
@@ -731,25 +773,27 @@ export class RestDiscordActions implements DiscordActions {
   }
 
   private async threads(route: `/${string}`): Promise<ThreadInfo[]> {
-    const { threads } = (await this.client.rest.get(route)) as { threads: APIThreadChannel[] };
+    const { threads } = (await this.rest.get(route)) as { threads: APIThreadChannel[] };
     return threads.map(fromThread);
   }
 
-  addToThread(_guildId: string, threadId: string, userId: string): Promise<Result> {
+  addToThread(guildId: string, threadId: string, userId: string): Promise<Result> {
+    this.guildOf.set(threadId, guildId);
     return attempt(async () => {
-      await this.client.rest.put(Routes.threadMembers(threadId, userId));
+      await this.rest.put(Routes.threadMembers(threadId, userId));
     });
   }
 
-  removeFromThread(_guildId: string, threadId: string, userId: string): Promise<Result> {
+  removeFromThread(guildId: string, threadId: string, userId: string): Promise<Result> {
+    this.guildOf.set(threadId, guildId);
     return attempt(async () => {
-      await this.client.rest.delete(Routes.threadMembers(threadId, userId));
+      await this.rest.delete(Routes.threadMembers(threadId, userId));
     });
   }
 
   threadMembers(_guildId: string, threadId: string): Promise<Result<string[]>> {
     return attempt(async () => {
-      const members = (await this.client.rest.get(Routes.threadMembers(threadId))) as {
+      const members = (await this.rest.get(Routes.threadMembers(threadId))) as {
         user_id: string;
       }[];
       return members.map((m) => m.user_id);
@@ -786,7 +830,7 @@ export class RestDiscordActions implements DiscordActions {
     view: MessageView,
   ): Promise<Result> {
     return attempt(async () => {
-      await this.client.rest.patch(Routes.channelMessage(channelId, messageId), {
+      await this.rest.patch(Routes.channelMessage(channelId, messageId), {
         body: messageBody(view),
       });
     });
@@ -803,7 +847,7 @@ export class RestDiscordActions implements DiscordActions {
   }
 
   private async messages(channelId: string, limit: number): Promise<APIMessage[]> {
-    return (await this.client.rest.get(Routes.channelMessages(channelId), {
+    return (await this.rest.get(Routes.channelMessages(channelId), {
       query: new URLSearchParams({ limit: String(limit) }),
     })) as APIMessage[];
   }
@@ -867,7 +911,7 @@ export class RestDiscordActions implements DiscordActions {
     view: MessageView,
   ): Promise<MessageState> {
     return messageState(() =>
-      this.client.rest.patch(Routes.channelMessage(channelId, messageId), {
+      this.rest.patch(Routes.channelMessage(channelId, messageId), {
         body: messageBody(view),
       }),
     );
@@ -878,7 +922,7 @@ export class RestDiscordActions implements DiscordActions {
     channelId: string,
     messageId: string,
   ): Promise<MessageState> {
-    return messageState(() => this.client.rest.get(Routes.channelMessage(channelId, messageId)));
+    return messageState(() => this.rest.get(Routes.channelMessage(channelId, messageId)));
   }
 }
 
@@ -938,7 +982,7 @@ export function findLost(
     name: string;
     kind?: 'category' | 'text';
     createdAfter: Date;
-    /** Those of the bot and `@everyone`. Others aren't compared. Empty for a category. */
+    /** Those of the bot and `@everyone`. Others aren't compared. */
     overwrites: readonly Overwrite[];
     taken: ReadonlySet<string>;
   },

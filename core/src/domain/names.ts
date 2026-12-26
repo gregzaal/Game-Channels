@@ -22,7 +22,13 @@ const TRADEMARKS = /[®™©℠]|\((?:tm|r|c)\)/giu;
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\u115f\u1160\u3164\uffa0\u2800]/gu;
 /** Mentions of people, roles, channels, commands, custom emoji and timestamps. */
 const DISCORD_TOKEN = /<(?:@[!&]?|#)\d+>|<a?:\w+:\d+>|<t:-?\d+(?::\w)?>|<\/[^:>]+:\d+>|<id:\w+>/gu;
-const LINK = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+|\bdiscord(?:app)?\.(?:gg|com)\/\S+/giu;
+/**
+ * Anything with "://", whatever is in front of it, because apps also link an address glued to
+ * a digit or an accented letter. Invites work without it.
+ */
+const LINK = /[a-z0-9+.-]*:\/\/\S*|\bwww\.\S+|discord(?:app)?\.(?:gg|com)\/\S*/giu;
+/** Piled up marks draw over the lines around them. No language needs more than three. */
+const EXTRA_MARKS = /(\p{M}{3})\p{M}+/gu;
 const COMBINING_LATIN = /[\u0300-\u036f]/gu;
 
 /** Cuts by whole characters, so an emoji or a rare letter is never split in half. */
@@ -39,28 +45,35 @@ export function truncate(text: string, max: number, ellipsis = ''): string {
 /**
  * The name to store and show, or null when nothing readable is left.
  *
- * Takes out trademark signs, mentions, links and invisible characters. The spelling is
- * otherwise the game's own.
+ * Takes out trademark signs, mentions, links, invisible characters and piled up marks. The
+ * spelling is otherwise the game's own. A clean name stays as it is when cleaned again.
  */
 export function cleanGameName(raw: string): string | null {
-  let name = raw
+  let name = raw;
+  // Everything is repeated, because removing one thing can join the halves of another. This
+  // ends, since each round but the last takes something out.
+  for (let before; before !== name; ) {
+    before = name;
+    name = cleanOnce(name);
+  }
+  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : null;
+}
+
+function cleanOnce(raw: string): string {
+  const name = raw
     .normalize('NFC')
     .replace(/[\t\n\r]/g, ' ')
-    .replace(INVISIBLE, '');
-  // Repeated, because removing one token can join the halves of another. Every round
-  // removes at least one character, so this ends.
-  for (let before = ''; before !== name; ) {
-    before = name;
-    name = name
-      .replace(DISCORD_TOKEN, ' ')
-      .replace(LINK, ' ')
-      .replace(/@(?=everyone|here)/giu, '');
-  }
-  name = name.replace(TRADEMARKS, '').replace(/\s+/gu, ' ').trim();
-  // "Foo™ : Bar" leaves a gap that was never in the title.
-  name = name.replace(/ +(?=[:,])/g, '');
-  name = truncate(name, MAX_GAME_NAME);
-  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(name) ? name : null;
+    .replace(INVISIBLE, '')
+    .replace(TRADEMARKS, '')
+    .replace(DISCORD_TOKEN, ' ')
+    .replace(LINK, ' ')
+    .replace(/@(?=everyone|here)/giu, '')
+    .replace(EXTRA_MARKS, '$1')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    // "Foo™ : Bar" leaves a gap that was never in the title.
+    .replace(/ +(?=[:,])/g, '');
+  return truncate(name, MAX_GAME_NAME);
 }
 
 /**

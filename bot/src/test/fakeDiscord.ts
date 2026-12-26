@@ -73,6 +73,12 @@ export class FakeDiscord implements DiscordActions {
     return this.frozen ? structuredClone(this.frozen) : this.snapshot();
   }
 
+  /** As if a limit of Discord's was used up. */
+  cooldown = 0;
+  cooldownMs(): number {
+    return this.cooldown;
+  }
+
   cachedRoleIds(): ReadonlySet<string> | null {
     return this.available ? new Set(this.guild.roles.keys()) : null;
   }

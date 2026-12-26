@@ -10,15 +10,18 @@ import {
   type GuildGameSource,
 } from '@game-channels/core';
 import type { AccessWriter } from './access.js';
-import { subjects, type Cards } from './cards.js';
+import type { Cards } from './cards.js';
 import type { GamesContext } from './context.js';
 import type { OperationEngine } from './engine.js';
+import { preArchiveOf, type Lifecycle } from './lifecycle.js';
+import type { RoleBudget } from './roles.js';
 import type { Sighting } from './service.js';
+import type { Suggestions } from './suggestions.js';
 import type { Welcome } from './welcome.js';
 
 /** What happens because of what people play: joining a game, and creating one. */
 export class Players {
-  private readonly waiting = new Map<string, Sighting[]>();
+  private readonly waiting = new Map<string, Map<number, string[]>>();
 
   constructor(
     private readonly ctx: GamesContext,
@@ -26,43 +29,50 @@ export class Players {
     private readonly access: AccessWriter,
     private readonly cards: Cards,
     private readonly welcome: Welcome,
-    /** Some change couldn't be made in Discord yet. */
-    private readonly onUnfinished: (guildId: string) => void,
+    /** Some change is still to be made in Discord, or, if `failed`, couldn't be made yet. */
+    private readonly onUnfinished: (guildId: string, failed: boolean) => void,
+    private readonly lifecycle: Lifecycle,
+    private readonly budget: RoleBudget,
   ) {}
 
-  /** Collects sightings while the server's queue is busy, and handles them together. */
-  sighting(sighting: Sighting): void {
-    const { guildId } = sighting;
+  /** Set right after both exist, because each needs the other. */
+  suggestions!: Suggestions;
+
+  /**
+   * Handles one game per turn of the server's queue, so that commands get in between when
+   * many people play at once. Collects who else plays it until its turn comes.
+   */
+  sighting({ guildId, gameId, userId }: Sighting): void {
     const waiting = this.waiting.get(guildId);
     if (waiting) {
-      waiting.push(sighting);
+      waiting.set(gameId, [...(waiting.get(gameId) ?? []), userId]);
       return;
     }
-    const batch = [sighting];
-    this.waiting.set(guildId, batch);
-    const take = (): void => {
-      if (this.waiting.get(guildId) === batch) this.waiting.delete(guildId);
-    };
-    void this.ctx
-      .run(guildId, 'sightings', () => {
-        take();
-        return this.handle(guildId, batch);
-      })
-      // Refused by the queue. The reconciler finds these people again.
-      .then(take);
+    const games = new Map([[gameId, [userId]]]);
+    this.waiting.set(guildId, games);
+    void this.ctx.track(this.handleAll(guildId, games));
   }
 
-  private async handle(guildId: string, batch: readonly Sighting[]): Promise<void> {
+  private async handleAll(guildId: string, games: Map<number, string[]>): Promise<void> {
+    for (const [gameId] of games) {
+      let userIds: string[] | undefined;
+      await this.ctx.run(guildId, 'sightings', () => {
+        userIds ??= games.get(gameId) ?? [];
+        games.delete(gameId);
+        return this.handle(guildId, gameId, userIds);
+      });
+      // Refused by the queue. The reconciler finds these people again.
+      if (!userIds) games.delete(gameId);
+    }
+    this.waiting.delete(guildId);
+  }
+
+  private async handle(guildId: string, catalogueId: number, userIds: string[]): Promise<void> {
     if ((await this.ctx.policy()).paused || !(await this.ctx.settings(guildId)).enabled) return;
-    const players = new Map<number, string[]>();
-    for (const { gameId, userId } of batch) {
-      players.set(gameId, [...(players.get(gameId) ?? []), userId]);
-    }
-    for (const [catalogueId, userIds] of players) {
-      const game = await this.ctx.deps.games.matching(guildId, catalogueId);
-      if (game) await this.add(game, userIds);
-      else await this.consider(guildId, catalogueId);
-    }
+    const game = await this.ctx.deps.games.matching(guildId, catalogueId);
+    if (!game) await this.consider(guildId, catalogueId);
+    else if (game.state === 'archived' || game.state === 'dormant') await this.comeBack(game);
+    else await this.add(game, userIds);
   }
 
   /**
@@ -83,7 +93,8 @@ export class Players {
         this.ctx.deps.logger.warn({ err, guildId, gameId: game.id }, 'could not add players yet');
         return undefined;
       });
-      if (!result?.ok || result.more) this.onUnfinished(guildId);
+      if (!result?.ok || result.more) this.onUnfinished(guildId, !result?.ok);
+      await this.budget.afterJoin(game);
     }
     this.ctx.changed(guildId);
   }
@@ -93,11 +104,7 @@ export class Players {
     const entries = this.access.entries(game);
     const fit = people.filter((_, i) => hasRoomForMember(entries + i, 'auto', limits));
     if (fit.length < people.length) {
-      await this.cards.problem({
-        guildId: game.guildId,
-        subject: subjects.full(game.id),
-        text: `<#${game.channelId}> has as many people as I add to one channel. I will not add more by myself, but people can still join it.`,
-      });
+      await this.cards.full(game);
     }
     return fit;
   }
@@ -106,17 +113,18 @@ export class Players {
    * Which of these the server's rules and their own switch allow.
    *
    * Detection records only people, and only those the server tracks. Roles are looked at
-   * again here, because someone may have lost one since.
+   * again here, because someone may have lost one since. That can end the turn, see
+   * {@link GamesContext.members}.
    */
   async allowed(guildId: string, userIds: readonly string[]): Promise<string[]> {
     if (userIds.length === 0) return [];
-    const { discord, prefs, lookup } = this.ctx.deps;
+    const { discord, prefs } = this.ctx.deps;
     const settings = await this.ctx.settings(guildId);
     if (!settings.enabled || !settings.autoJoin) return [];
     const tracking = resolveTracking(settings.trackRoleIds, discord.cachedRoleIds(guildId));
     if (tracking.kind === 'stopped') return [];
     const optedOut = (await prefs.optedOut([guildId])).get(guildId);
-    const members = tracking.kind === 'roles' ? await lookup(guildId, userIds) : null;
+    const members = tracking.kind === 'roles' ? this.ctx.members(guildId, userIds) : null;
     return userIds.filter((userId) => {
       const member = members?.get(userId);
       if (members && !member) return false;
@@ -140,19 +148,52 @@ export class Players {
     const known = (await games.catalogue([catalogueId])).get(catalogueId);
     if (!known || known.kind === 'app') return;
     const now = this.ctx.now();
+    const players = await activity.countPlayers(guildId, [catalogueId], now);
     const decision = decideThreshold({
       settings: await this.ctx.settings(guildId),
-      players: await activity.countPlayers(guildId, [catalogueId], now),
+      players,
       game: null,
+      suggestion: await this.suggestions.stateOf(guildId, catalogueId, players),
+      createdToday: await games.countAutomaticSince(guildId, new Date(utcDay(now))),
+      limits: (await this.ctx.policy()).limits,
+      now,
+    });
+    if (decision.action === 'suggest') {
+      await this.suggestions.suggest(guildId, catalogueId, known.name);
+    } else if (decision.action === 'create') {
+      await this.create({ guildId, catalogueId, name: known.name, source: 'auto' });
+      await this.suggestions.settled(guildId, catalogueId);
+    }
+  }
+
+  /** Whether enough people play a game again that lost its channel, or whose is archived. */
+  async comeBack(game: GuildGameRow): Promise<void> {
+    const { games } = this.ctx.deps;
+    const { guildId, state } = game;
+    const now = this.ctx.now();
+    const week = (await games.weeklyPlayers(guildId, now)).get(game.id) ?? 0;
+    const { action } = decideThreshold({
+      settings: await this.ctx.settings(guildId),
+      players: week,
+      game: { state, archivedBy: preArchiveOf(game)?.by ?? 'person' },
       suggestion: { open: false, snoozedUntil: null },
       createdToday: await games.countAutomaticSince(guildId, new Date(utcDay(now))),
       limits: (await this.ctx.policy()).limits,
       now,
     });
-    if (decision.action === 'create') {
-      await this.create({ guildId, catalogueId, name: known.name, source: 'auto' });
+    if (action === 'restore') await this.lifecycle.restore(game, { by: 'auto', week });
+    if (action === 'recreate') {
+      await this.restart(game, `back:${now.toISOString()}`, { auto: true });
     }
-    // Phase 4: `suggest` posts the "ask first" card.
+  }
+
+  /** Looks again at every game that may come back by itself, in case a sighting got lost. */
+  async lookForReturns(guildId: string): Promise<void> {
+    if (!(await this.ctx.settings(guildId)).enabled) return;
+    const away = await this.ctx.deps.games.list(guildId, ['archived', 'dormant']);
+    if (away.length === 0) return;
+    const week = await this.ctx.deps.games.weeklyPlayers(guildId, this.ctx.now());
+    for (const game of away) if (week.has(game.id)) await this.comeBack(game);
   }
 
   /** Records a new game and starts making its channel. */

@@ -74,6 +74,7 @@ describe('setup views', () => {
             open: 'space',
             missingPermissions: list(10, () => 'Send Messages in Threads'),
             creating: 50,
+            directoryOff: true,
             managing: true,
           },
           { plain },

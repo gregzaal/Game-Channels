@@ -32,7 +32,7 @@ export default defineWorkspace([
       testTimeout: 120_000,
       hookTimeout: 120_000,
       // Each file starts its own container. Unbounded, that exhausts a small Docker host.
-      poolOptions: { forks: { maxForks: 4, minForks: 1 } },
+      poolOptions: { forks: { maxForks: 8, minForks: 1 } },
     },
   },
 ]);

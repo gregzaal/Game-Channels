@@ -100,9 +100,14 @@ export interface NewCatalogueGame {
   applicationId: string | null;
 }
 
-export type Learned =
-  | { kind: 'name'; gameId: number; normName: string; name: string }
-  | { kind: 'application_id'; gameId: number; applicationId: string };
+/**
+ * An application id to store with a known game. Never a name: anyone can report any name
+ * under any id, and a stored name counts in every server.
+ */
+export interface Learned {
+  gameId: number;
+  applicationId: string;
+}
 
 export type Resolution =
   /** Not a game, or not wanted here. Never stored or counted. */
@@ -115,8 +120,8 @@ export type Resolution =
       gameId: number;
       /** The server's game, or null when it has none yet. */
       guildGameId: number | null;
-      /** Facts to add to the catalogue, so the next sighting is recognised sooner. */
-      learn: Learned[];
+      /** Store this, so that the game is still recognised under a new name. */
+      learn: Learned | null;
       /**
        * Set when a beta or demo was counted for its base game and the server hasn't
        * recorded that. If `guildGameId` is set, store the match and post the card with
@@ -170,11 +175,8 @@ export function resolveActivity(
     };
   }
 
-  const learn: Learned[] = [];
-  if (!named) learn.push({ kind: 'name', gameId: game.id, normName, name });
-  if (applicationId && !identified && base === null) {
-    learn.push({ kind: 'application_id', gameId: game.id, applicationId });
-  }
+  const learn =
+    applicationId && !identified && base === null ? { gameId: game.id, applicationId } : null;
 
   const own = guild.get(game.id);
   // Only a variant with an entry of its own. One the seed lists under its base game has
@@ -196,7 +198,7 @@ export function resolveActivity(
 function decide(
   game: CatalogueGame,
   match: GuildMatch | undefined,
-  learn: Learned[],
+  learn: Learned | null,
   newAlias: { gameId: number; name: string } | null,
 ): Resolution {
   if (match?.disposition === 'ignore') return { kind: 'drop', reason: 'ignored' };

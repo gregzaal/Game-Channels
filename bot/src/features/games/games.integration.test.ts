@@ -7,7 +7,6 @@ import type { MessageView } from '../../ui/components.js';
 import { ids } from '../../ui/ids.js';
 import { dailyMinute } from './reconciler.js';
 import type { Progress } from './service.js';
-import { ROLES_READY } from './roles.js';
 import { BOT, GUILD, OUTSIDER, World } from './testUtils.js';
 
 const SECOND = 1_000;
@@ -90,7 +89,7 @@ describe('games', () => {
       expect(order).toEqual(['celeste', 'factorio', 'rust']);
     });
 
-    it.skipIf(!ROLES_READY)('starts with a role when a game has many players', async () => {
+    it('starts with a role when a game has many players', async () => {
       world = await World.create(db);
       const people = world.people(95);
       await world.plays(people);

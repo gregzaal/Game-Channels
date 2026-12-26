@@ -68,6 +68,8 @@ export interface OverwriteChange {
   show?: Iterable<string>;
   /** People whose own View is taken away. Whatever else their entry says stays. */
   hide?: Iterable<string>;
+  /** Roles whose View is taken away. Whatever else their entry says stays. */
+  hideRoles?: Iterable<string>;
   /** The game's role, to let in. */
   showRole?: string | null;
   /** The game's role, whose entry goes. */
@@ -170,13 +172,17 @@ export function planOverwrites(input: OverwritePlanInput): OverwritePlan {
   }
 
   const final = new Map(added);
-  for (const id of hide) {
-    const k = key(OVERWRITE_MEMBER, id);
+  const takeView = (type: 0 | 1, id: string): void => {
+    const k = key(type, id);
     const o = final.get(k);
-    if (!o || (o.allow & VIEW) === 0n) continue;
-    edit(final, OVERWRITE_MEMBER, id, 0n, 0n, VIEW);
+    if (!o || (o.allow & VIEW) === 0n) return;
+    edit(final, type, id, 0n, 0n, VIEW);
     const rest = final.get(k)!;
     if (rest.allow === 0n && rest.deny === 0n) final.delete(k);
+  };
+  for (const id of hide) takeView(OVERWRITE_MEMBER, id);
+  for (const id of change.hideRoles ?? []) {
+    if (id !== guildId && id !== change.showRole) takeView(OVERWRITE_ROLE, id);
   }
   if (change.dropRole && change.dropRole !== guildId) {
     final.delete(key(OVERWRITE_ROLE, change.dropRole));

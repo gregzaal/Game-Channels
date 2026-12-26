@@ -10,6 +10,7 @@ import type {
 import type { Handler } from '../../interactions/router.js';
 import { oldArchivesModal, parseOldArchives } from '../../ui/modals/oldArchives.js';
 import { panel } from './manageGame.js';
+import { SETUP_RULE } from './permissions.js';
 import { GONE, guardAll, idFrom, say, type ManageDeps } from './shared.js';
 
 const SAVED = {
@@ -57,8 +58,8 @@ export function setupHandlers(deps: ManageDeps): SetupHandlers {
     },
   };
   return {
-    buttons: guardAll(deps, buttons) as SetupHandlers['buttons'],
-    selects: guardAll(deps, selects) as SetupHandlers['selects'],
-    modals: guardAll(deps, modals) as SetupHandlers['modals'],
+    buttons: guardAll(deps, buttons, SETUP_RULE) as SetupHandlers['buttons'],
+    selects: guardAll(deps, selects, SETUP_RULE) as SetupHandlers['selects'],
+    modals: guardAll(deps, modals, SETUP_RULE) as SetupHandlers['modals'],
   };
 }

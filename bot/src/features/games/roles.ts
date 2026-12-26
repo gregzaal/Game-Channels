@@ -4,6 +4,7 @@ import {
   planDemotion,
   planPromotion,
   planRoleBudget,
+  roleName,
   snowflakeTime,
   type GuildGameRow,
   type OperationRow,
@@ -12,7 +13,7 @@ import {
 import { z } from 'zod';
 import { noteCopy, noteView } from '../../ui/views/updates.js';
 import { mdName } from '../../ui/text.js';
-import { WRITES_PER_TURN, type AccessWriter } from './access.js';
+import { type AccessWriter } from './access.js';
 import { subjects, type Cards } from './cards.js';
 import type { GamesContext } from './context.js';
 import { DiscordRefusedError, type ChannelInfo, type Failure } from './discordActions.js';
@@ -43,10 +44,6 @@ export type RoleTurn =
   | { kind: 'too_many' }
   | { kind: 'gone' };
 
-/** Off until the reconciler knows about roles. */
-export const ROLES_READY: boolean = false;
-
-const ROLE_NAME = 100;
 const PAGE_END = 'end';
 
 /**
@@ -114,7 +111,8 @@ export class RoleWork {
       case 'grant_role': {
         const granted = [...progress.granted];
         const people = steps.flatMap((s) => (s.kind === 'grant_role' ? [s.userId] : []));
-        for (const userId of people.slice(0, WRITES_PER_TURN)) {
+        for (const [writes, userId] of people.entries()) {
+          if (this.ctx.isEnough(guildId, writes)) break;
           const result = await discord.grantRole(guildId, userId, roleId!, 'Plays the game');
           if (result.ok) {
             granted.push(userId);
@@ -155,7 +153,7 @@ export class RoleWork {
   ): Promise<string | undefined> {
     const { discord, games } = this.ctx.deps;
     const { guildId } = game;
-    const name = game.name.slice(0, ROLE_NAME);
+    const name = roleName(game.name);
     if (progress.tried) {
       const list = await discord.listRoles(guildId);
       if (!list.ok) throw new DiscordRefusedError(list.failure);
@@ -244,12 +242,13 @@ export class RoleWork {
     const page = await discord.listMembers(game.guildId, after);
     if (!page.ok) throw new DiscordRefusedError(page.failure);
     const holders = page.value.filter((m) => !m.bot && m.roles.includes(roleId));
-    await memberships.addNew(
+    const found = await memberships.addNew(
       game.guildId,
       game.id,
       holders.map((m) => m.userId),
       'found',
     );
+    await memberships.settle(game.id, found, 'joining');
     return page.value.at(-1)?.userId ?? PAGE_END;
   }
 
@@ -272,6 +271,8 @@ const isOn = (channel: ChannelInfo, roleId: string | null): boolean =>
 
 const payloadSchema = z.object({
   reason: z.string().default(''),
+  /** It was to lose its role, and turned out too large for that. */
+  turned: z.boolean().default(false),
   progress: roleProgressSchema.default({}),
 });
 
@@ -296,17 +297,17 @@ export class ChangeAccess implements OperationRunner {
     }
     const hold = await permissions.hold(op.guildId);
     if (hold) return hold;
-    const { reason, progress } = payloadSchema.parse(op.payload);
+    const { reason, progress, turned } = payloadSchema.parse(op.payload);
     const up = op.step === 'promote';
     const turn = up
       ? await roles.promote(game, progress, (p) =>
-          operations.savePayload(op.id, { reason, progress: p }),
+          operations.savePayload(op.id, { reason, turned, progress: p }),
         )
       : await roles.demote(game, progress);
     const next = (step: string, p: RoleProgress): StepResult => ({
       kind: 'next',
       step,
-      payload: { reason, progress: p },
+      payload: { reason, turned, progress: p },
     });
     switch (turn.kind) {
       case 'more':
@@ -319,8 +320,17 @@ export class ChangeAccess implements OperationRunner {
       case 'gone':
         await this.d.onGone(game);
         return { kind: 'cancelled', reason: 'the channel was deleted' };
-      case 'no_role':
       case 'too_many':
+        // It grew on the way. Back to its role, once.
+        if (game.accessMode === 'demoting' && !turned) {
+          return {
+            kind: 'next',
+            step: 'promote',
+            payload: { reason, turned: true, progress: roleProgressSchema.parse({}) },
+          };
+        }
+        return { kind: 'cancelled', reason: turn.kind };
+      case 'no_role':
         return { kind: 'cancelled', reason: turn.kind };
       case 'done':
         if (up && game.channelId) {
@@ -369,7 +379,7 @@ export class RoleBudget {
   async slots(guildId: string): Promise<number> {
     const { hold, limits } = await this.ctx.policy();
     const roles = this.ctx.deps.discord.cachedRoleIds(guildId);
-    if (!ROLES_READY || hold || !roles) return 0;
+    if (hold || !roles) return 0;
     return freeRoleSlots(roles.size, await this.games(guildId), limits);
   }
 
@@ -380,7 +390,10 @@ export class RoleBudget {
     if (this.access.entries(game) >= limits.rolePromoteAt) await this.consider(game.guildId);
   }
 
-  /** Starts the next change, if one is due. Another follows when it is done. */
+  /**
+   * Starts the next change, if one is due. Another follows when it is done. One that stopped
+   * halfway comes first, because it keeps everything else waiting.
+   */
   async consider(guildId: string): Promise<void> {
     const { discord, operations } = this.ctx.deps;
     const { hold, paused, limits } = await this.ctx.policy();
@@ -388,6 +401,14 @@ export class RoleBudget {
     if (hold || paused || !roles) return;
     const running = await operations.running(guildId);
     if (running.some((o) => o.kind === 'promote' || o.kind === 'demote')) return;
+    const busy = new Set(running.map((o) => o.guildGameId));
+    const halfway = (await this.ctx.deps.games.list(guildId, ['active', 'archived'])).find(
+      (g) => (g.accessMode === 'promoting' || g.accessMode === 'demoting') && !busy.has(g.id),
+    );
+    if (halfway) {
+      const kind = halfway.accessMode === 'promoting' ? 'promote' : 'demote';
+      return this.start(guildId, halfway.id, kind, 'resumed');
+    }
     const { next } = planRoleBudget(await this.games(guildId), roles.size, limits);
     if (!next) return;
     await this.start(guildId, next.guildGameId, next.kind, next.reason);

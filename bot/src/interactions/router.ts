@@ -176,7 +176,7 @@ export class InteractionRouter {
     try {
       const refusal = await (handler.immediate
         ? task()
-        : this.deps.dispatcher.dispatch(guildId, name, task));
+        : this.deps.dispatcher.dispatch(guildId, name, task, { urgent: true }));
       if (refusal) await refuse(refusal);
     } catch (err) {
       await refuse(this.explain(err, logger));

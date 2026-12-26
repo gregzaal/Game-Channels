@@ -125,22 +125,17 @@ export class CatalogueRepository {
     });
   }
 
-  /** Stores further names and ids of known games. Never changes what one already means. */
+  /** Stores further application ids of known games. Never changes what one already means. */
   async learn(items: readonly Learned[]): Promise<void> {
     if (items.length === 0) return;
     await this.db.transaction(async (tx) => {
       await lock(tx);
-      for (const item of items) {
-        const stillThere = sql`EXISTS (SELECT 1 FROM games WHERE id = ${item.gameId})`;
-        await tx.execute(
-          item.kind === 'name'
-            ? sql`INSERT INTO game_names (norm_name, game_id, display_name)
-                  SELECT ${item.normName}, ${item.gameId}::bigint, ${item.name} WHERE ${stillThere}
-                  ON CONFLICT DO NOTHING`
-            : sql`INSERT INTO game_app_ids (application_id, game_id)
-                  SELECT ${item.applicationId}, ${item.gameId}::bigint WHERE ${stillThere}
-                  ON CONFLICT DO NOTHING`,
-        );
+      for (const { gameId, applicationId } of items) {
+        await tx.execute(sql`
+          INSERT INTO game_app_ids (application_id, game_id)
+          SELECT ${applicationId}, ${gameId}::bigint
+           WHERE EXISTS (SELECT 1 FROM games WHERE id = ${gameId})
+          ON CONFLICT DO NOTHING`);
       }
     });
   }

@@ -214,6 +214,43 @@ describe('the wired app', () => {
     expect(t.names()).toEqual(['factorio', 'pick-your-games']);
   });
 
+  it('brings back a directory that an admin did without', async () => {
+    await switchOn();
+    const button = ids.setup.directory();
+    expect((await t.command('setup')).all()).not.toContain(button);
+    t.deletesChannel(t.channel('pick-your-games').id);
+    await t.advance(5 * MINUTE);
+    const asked = await t.command('setup');
+    expect(asked.all()).not.toContain(button);
+    const [stop] = /gc:problem:stop:\d+/.exec(asked.all()) ?? [];
+    await t.press(stop!, asked.message);
+    await t.advance(5 * MINUTE);
+    // It stays away, also after a restart and the daily pass.
+    await t.restart();
+    await t.jump(25 * 60 * MINUTE);
+    await t.app.games.reconcile(GUILD, 'daily');
+    await t.advance(5 * MINUTE);
+    expect(t.names()).toEqual(['factorio']);
+
+    const home = await t.command('setup');
+    expect(home.all()).toContain(button);
+    const everyones = { ...home.message, flags: 1 << 15 };
+    const refused = await t.press(button, everyones, { userId: t.person(60) });
+    expect(refused.text()).toContain('permission');
+    await t.advance(5 * MINUTE);
+    expect(t.names()).toEqual(['factorio']);
+
+    const pressed = await t.press(button, home.message);
+    expect(pressed.text()).toContain('Add a game');
+    expect((await t.command('setup')).all()).not.toContain(button);
+    // Pressed again in another window.
+    await t.press(button, home.message);
+    await t.advance(5 * MINUTE);
+    expect(t.names()).toEqual(['factorio', 'pick-your-games']);
+    expect(t.messages('pick-your-games')).toHaveLength(1);
+    expect(JSON.stringify(t.messages('pick-your-games'))).toContain('Factorio');
+  });
+
   it('lets only admins press buttons that everyone can see', async () => {
     await switchOn();
     const home = await t.command('setup');

@@ -11,9 +11,11 @@ import { PresenceReader } from '../../gateway/presence.js';
 import { fakeLogger } from '../../runtime/testUtils.js';
 import { startPostgres, type PgTestEnv } from '../../test/pgContainer.js';
 import { createDetection, type Sighting } from './index.js';
+import { NEW_NAMES_PER_DAY } from './sieve.js';
 
 const G = '100000000000000001';
 const ROLE = '300000000000000001';
+const APP = '400000000000000001';
 const MINUTE = 60_000;
 
 describe('detection', () => {
@@ -230,6 +232,41 @@ describe('detection', () => {
     await t.detector.stop();
     expect(await t.rows()).toHaveLength(2);
     record.mockRestore();
+  });
+
+  it('does not let one person rename a game for everyone', async () => {
+    const t = await setup();
+    await t.create(t.known('1'), t.known('2'));
+    const plays = (userId: string, name: string, applicationId?: string) =>
+      t.send('PRESENCE_UPDATE', {
+        guild_id: G,
+        user: { id: userId },
+        activities: [{ type: 0, name, application_id: applicationId }],
+      });
+    await plays('1', 'Sea of Thieves', APP);
+    await t.pass(MINUTE);
+    // Under the same id it counts for the known game, but only while the id is there.
+    await plays('1', 'Sea of Stars', APP);
+    await t.pass(MINUTE);
+    expect(await t.names()).toEqual(['Sea of Thieves']);
+    await plays('2', 'Sea of Stars');
+    await t.pass(MINUTE);
+    expect(await t.rows()).toEqual(['1 Sea of Thieves 2026-05-10', '2 Sea of Stars 2026-05-10']);
+  });
+
+  it('takes only so many made up names from one person a day', async () => {
+    const t = await setup();
+    await t.create(t.known('1'), t.known('2'));
+    const made = Array.from({ length: 60 }, (_, i) => `Made up ${i}`);
+    await t.plays('1', ...made);
+    await t.pass(MINUTE);
+    expect(await t.names()).toHaveLength(NEW_NAMES_PER_DAY);
+    // Others can still add theirs, and known games still count for the first one.
+    await t.plays('2', 'Real game');
+    await t.pass(MINUTE);
+    await t.plays('1', 'Real game');
+    await t.pass(MINUTE);
+    expect(await t.rows()).toContain('1 Real game 2026-05-10');
   });
 
   it('lists who is playing now without waiting or storing anyone', async () => {

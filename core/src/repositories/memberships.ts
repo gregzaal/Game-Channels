@@ -1,4 +1,4 @@
-import { and, eq, gte, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import {
   guildGameMatches,
@@ -47,6 +47,33 @@ export class MembershipRepository {
     return this.db.select().from(memberships).where(eq(memberships.guildGameId, guildGameId));
   }
 
+  async ofGames(guildGameIds: readonly number[]): Promise<MembershipRecord[]> {
+    if (guildGameIds.length === 0) return [];
+    return this.db
+      .select()
+      .from(memberships)
+      .where(inArray(memberships.guildGameId, [...guildGameIds]));
+  }
+
+  /** The rows of some people, for some games. */
+  async ofPeople(
+    guildId: string,
+    userIds: readonly string[],
+    guildGameIds: readonly number[],
+  ): Promise<MembershipRecord[]> {
+    if (userIds.length === 0 || guildGameIds.length === 0) return [];
+    return this.db
+      .select()
+      .from(memberships)
+      .where(
+        and(
+          eq(memberships.guildId, guildId),
+          inArray(memberships.userId, [...userIds]),
+          inArray(memberships.guildGameId, [...guildGameIds]),
+        ),
+      );
+  }
+
   async ofPerson(guildId: string, userId: string): Promise<MembershipRecord[]> {
     return this.db
       .select()
@@ -56,6 +83,18 @@ export class MembershipRepository {
 
   async ofGuild(guildId: string): Promise<MembershipRecord[]> {
     return this.db.select().from(memberships).where(eq(memberships.guildId, guildId));
+  }
+
+  /** Games with people who are still to be added or removed. */
+  async gamesWithWork(guildId: string): Promise<number[]> {
+    const rows = await this.db
+      .selectDistinct({ id: memberships.guildGameId })
+      .from(memberships)
+      .where(
+        and(eq(memberships.guildId, guildId), inArray(memberships.state, ['joining', 'leaving'])),
+      )
+      .orderBy(memberships.guildGameId);
+    return rows.map((r) => r.id);
   }
 
   /** Members of each game, for views and limits. */
@@ -157,15 +196,33 @@ export class MembershipRepository {
       );
   }
 
+  /** Deletes rows that say someone left, for people who never chose to. */
+  async forgetLeft(guildGameId: number, userIds: readonly string[]): Promise<void> {
+    if (userIds.length === 0) return;
+    await this.db
+      .delete(memberships)
+      .where(
+        and(
+          eq(memberships.guildGameId, guildGameId),
+          eq(memberships.state, 'left'),
+          inArray(memberships.userId, [...userIds]),
+        ),
+      );
+  }
+
   /**
    * Deletes who played and joined what, for someone who left the server. Their choice about
-   * automatic adding stays, so it holds if they return.
+   * automatic adding stays, so it holds if they return. So do the channels they still have to
+   * be taken off.
    */
   async forgetPerson(guildId: string, userId: string): Promise<void> {
     await this.db.transaction(async (tx) => {
-      for (const table of [memberships, playActivity]) {
-        await tx.delete(table).where(and(eq(table.guildId, guildId), eq(table.userId, userId)));
-      }
+      const theirs = (table: typeof memberships | typeof playActivity) =>
+        and(eq(table.guildId, guildId), eq(table.userId, userId));
+      await tx
+        .delete(memberships)
+        .where(and(theirs(memberships), ne(memberships.state, 'leaving')));
+      await tx.delete(playActivity).where(theirs(playActivity));
     });
   }
 

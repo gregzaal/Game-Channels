@@ -21,7 +21,7 @@ import {
   type RuntimeFlagsRepository,
   type SettingsCache,
 } from '@game-channels/core';
-import { Events, PermissionFlagsBits, type Client } from 'discord.js';
+import { Events, type Client } from 'discord.js';
 import { createDetection } from './features/detection/index.js';
 import { createDirectory, directoryStore } from './features/directory/index.js';
 import type { Schedule } from './features/games/context.js';
@@ -225,7 +225,7 @@ export async function createApp(deps: AppDeps) {
     plain,
     source: {
       applicationId: config.clientId,
-      setupCommandId: () => commandIds.get('setup'),
+      commandId: (name) => commandIds.get(name),
       fetch: (guildId) => discord.commandPermissions(guildId),
     },
     managing: MANAGING,
@@ -236,12 +236,7 @@ export async function createApp(deps: AppDeps) {
     catalogue,
     presence,
     detector,
-    permissions: {
-      // Whoever may run /setup by default may also press its public button.
-      allows: async (interaction, guildId) =>
-        interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
-        manage.permissions.allows(interaction, guildId),
-    },
+    permissions: manage.permissions,
   });
   const memberParts = memberFeatures({
     service: games,

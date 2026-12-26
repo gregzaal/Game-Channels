@@ -20,6 +20,11 @@ export async function startPostgres(): Promise<PgTestEnv> {
       POSTGRES_PASSWORD: 'postgres',
       POSTGRES_DB: 'game_channels',
     })
+    // Nothing here has to survive a crash of the computer, and waiting for the disk is slow.
+    .withCommand([
+      'postgres',
+      ...['fsync=off', 'synchronous_commit=off', 'full_page_writes=off'].flatMap((o) => ['-c', o]),
+    ])
     .withExposedPorts(5432)
     .withWaitStrategy(Wait.forLogMessage(/database system is ready to accept connections/, 2))
     .withStartupTimeout(120_000)

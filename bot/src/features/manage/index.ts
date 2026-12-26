@@ -13,7 +13,14 @@ import type { ManageDeps } from './shared.js';
 import { setupHandlers } from './space.js';
 import type { ManageService } from './types.js';
 
-export { CardPermissions, type CommandPermissions, type PermissionSource } from './permissions.js';
+export {
+  ADD_GAME_RULE,
+  CardPermissions,
+  SETUP_RULE,
+  WELCOME_RULE,
+  type CommandPermissions,
+  type PermissionSource,
+} from './permissions.js';
 export { MANAGING } from './ready.js';
 export type * from './types.js';
 

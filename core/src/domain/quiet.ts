@@ -38,7 +38,7 @@ export interface QuietPlan {
    * The most quiet first. `check_unused` means: make it read-only, run {@link proveUnused},
    * then remove it if that says so and archive it if not.
    */
-  actions: { guildGameId: number; action: 'archive' | 'check_unused' }[];
+  actions: { guildGameId: number; action: 'archive' | 'check_unused'; idleDays: number }[];
   /** Quiet games left for the coming days. The report says how many. */
   remaining: number;
 }
@@ -81,8 +81,9 @@ export function planQuiet(
 
   const today = quiet.slice(0, Math.max(0, QUIET_PER_DAY - options.doneToday));
   return {
-    actions: today.map(({ game }) => ({
+    actions: today.map(({ game, lastUse }) => ({
       guildGameId: game.guildGameId,
+      idleDays: Math.floor((now.getTime() - lastUse) / DAY_MS),
       action: REMOVABLE.has(game.source) ? 'check_unused' : 'archive',
     })),
     remaining: quiet.length - today.length,

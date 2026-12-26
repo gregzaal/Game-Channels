@@ -21,6 +21,7 @@ import type { MemberInfo } from '../../gateway/members.js';
 import type { CreationGate } from '../../runtime/creationGate.js';
 import type { GuildDispatcher } from '../../runtime/dispatcher.js';
 import type { DiscordActions } from './discordActions.js';
+import { isOutage, LookupFailedError } from './outage.js';
 
 /** Runs `fn` later and returns a function that cancels it. */
 export type Schedule = (ms: number, fn: () => void) => () => void;
@@ -98,14 +99,40 @@ export function readPolicy(flags: Record<string, unknown>, logger: Logger): Poli
 }
 
 const POLICY_MS = 5_000;
+/** How long an answer about a member may be used. A turn of the queue may have to wait. */
+const MEMBER_MS = 60_000;
+/** Longer than anything that acts on who left the server can take. */
+const HERE_MS = 60 * 60_000;
+/**
+ * Requests for people's access in one turn. A command waits for the turn that is running, so
+ * this decides how long.
+ */
+export const WRITES_PER_TURN = 4;
+/** Longer than Discord makes anyone wait for such a request. */
+const COOLDOWN_MAX_MS = 15_000;
+/** A task that needs to know about members starts over this often. */
+const MAX_ROUNDS = 5;
+
+/** Ends a turn that has to know about members first. {@link GamesContext.run} asks. */
+export class MembersNeededError extends Error {
+  constructor(readonly userIds: readonly string[]) {
+    super('These members have to be looked up first');
+    this.name = 'MembersNeededError';
+  }
+}
+
+type Turn<T> = { value: T } | { needs: readonly string[] } | { outage: unknown };
 
 /** What the parts of this feature share: the dependencies, timers and queued work. */
 export class GamesContext {
   readonly now: () => Date;
+  private readonly known = new Map<string, { at: number; member: MemberInfo | null }>();
+  private readonly here = new Map<string, number>();
   private policyCache: { at: number; policy: Policy } | undefined;
   private readonly listeners = new Set<(guildId: string) => void>();
   private readonly timers = new Set<() => void>();
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly pauses = new Set<() => void>();
   private stopped = false;
 
   constructor(readonly deps: GamesDeps) {
@@ -134,15 +161,120 @@ export class GamesContext {
   /**
    * Queues work for a server that nobody waits for. Resolves to undefined if it failed,
    * after logging it.
+   *
+   * An outage doesn't count as a failure of the server's queue, whose breaker would then
+   * refuse members as well. A task that calls {@link members} may run several times.
    */
   run<T>(guildId: string, name: string, task: () => Promise<T>): Promise<T | undefined> {
     if (this.stopped) return Promise.resolve(undefined);
     return this.track(
-      this.deps.dispatcher.dispatch(guildId, `games: ${name}`, task).catch((err: unknown) => {
+      this.rounds(guildId, name, task).catch((err: unknown) => {
         if (!this.stopped) this.deps.logger.warn({ err, guildId, task: name }, 'games work failed');
         return undefined;
       }),
     );
+  }
+
+  private async rounds<T>(
+    guildId: string,
+    name: string,
+    task: () => Promise<T>,
+  ): Promise<T | undefined> {
+    for (let round = 0; round < MAX_ROUNDS; round++) {
+      await this.coolDown(guildId);
+      if (this.stopped) return undefined;
+      const turn = await this.deps.dispatcher.dispatch(
+        guildId,
+        `games: ${name}`,
+        async (): Promise<Turn<T>> => {
+          try {
+            return { value: await task() };
+          } catch (err) {
+            if (err instanceof MembersNeededError) return { needs: err.userIds };
+            if (isOutage(err)) return { outage: err };
+            throw err;
+          }
+        },
+      );
+      if ('value' in turn) return turn.value;
+      if (this.stopped) return undefined;
+      if ('outage' in turn) throw turn.outage;
+      // Outside the queue, because Discord may take half a minute.
+      await this.lookup(guildId, turn.needs);
+    }
+    throw new LookupFailedError('The answers kept getting too old');
+  }
+
+  /** Whether a turn has made enough requests for people's access. The rest goes in another. */
+  isEnough(guildId: string, writes: number): boolean {
+    return writes >= WRITES_PER_TURN || (writes > 0 && this.deps.discord.cooldownMs(guildId) > 0);
+  }
+
+  /**
+   * Waits until Discord takes changes again. The library would do that by itself, but inside
+   * the server's queue, where commands would wait with it.
+   */
+  private async coolDown(guildId: string): Promise<void> {
+    const ms = Math.min(this.deps.discord.cooldownMs(guildId), COOLDOWN_MAX_MS);
+    if (ms <= 0) return;
+    await new Promise<void>((resolve) => {
+      const end = (): void => {
+        clearTimeout(timer);
+        this.pauses.delete(end);
+        resolve();
+      };
+      const timer = setTimeout(end, ms);
+      this.pauses.add(end);
+    });
+  }
+
+  /**
+   * What Discord says about these people, for use inside the queue. Null means not in the
+   * server. If someone isn't known, this ends the turn, and the task starts over with the
+   * answer. So call it before anything that must not happen twice.
+   */
+  members(guildId: string, userIds: readonly string[]): ReadonlyMap<string, MemberInfo | null> {
+    const oldest = this.now().getTime() - MEMBER_MS;
+    const found = new Map<string, MemberInfo | null>();
+    const missing: string[] = [];
+    for (const userId of userIds) {
+      const known = this.known.get(`${guildId}:${userId}`);
+      if (known && known.at >= oldest) found.set(userId, known.member);
+      else missing.push(userId);
+    }
+    if (missing.length > 0) throw new MembersNeededError(missing);
+    return found;
+  }
+
+  /** Asks Discord about people, and remembers the answer for a moment. Not inside the queue. */
+  async lookup(
+    guildId: string,
+    userIds: readonly string[],
+  ): Promise<ReadonlyMap<string, MemberInfo | null>> {
+    const at = this.now().getTime();
+    let answer;
+    try {
+      answer = await this.deps.lookup(guildId, userIds);
+    } catch (err) {
+      throw new LookupFailedError(err);
+    }
+    for (const [key, known] of this.known) if (known.at < at - MEMBER_MS) this.known.delete(key);
+    const now = this.now().getTime();
+    for (const [userId, member] of answer)
+      this.known.set(`${guildId}:${userId}`, { at: now, member });
+    return answer;
+  }
+
+  /** This person used the bot just now, so whatever said that they left the server is old. */
+  isHere(guildId: string, userId: string): void {
+    const now = this.now().getTime();
+    this.known.delete(`${guildId}:${userId}`);
+    for (const [key, at] of this.here) if (at < now - HERE_MS) this.here.delete(key);
+    this.here.set(`${guildId}:${userId}`, now);
+  }
+
+  wasHereSince(guildId: string, userId: string, since: Date): boolean {
+    return (this.here.get(`${guildId}:${userId}`) ?? -1) >= since.getTime();
   }
 
   /** Work outside the queue that {@link settled} should wait for. */
@@ -193,6 +325,7 @@ export class GamesContext {
   stop(): void {
     this.stopped = true;
     for (const cancel of [...this.timers]) cancel();
+    for (const end of [...this.pauses]) end();
   }
 }
 

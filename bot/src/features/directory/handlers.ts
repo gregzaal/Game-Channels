@@ -130,6 +130,9 @@ export function directoryFeatures(deps: HandlerDeps): Feature[] {
         immediate: true,
         run: async (ctx) => {
           const who = person(ctx);
+          // Before the reads, so that a game joined while they run is not taken for one
+          // the form showed unticked.
+          const openedAt = clock();
           const [mine, games] = await Promise.all([
             service.myGames(who),
             service.games(who.guildId),
@@ -137,7 +140,7 @@ export function directoryFeatures(deps: HandlerDeps): Feature[] {
           const form = chooserModal({
             games: listed(games),
             joinedIds: mine.games.map((g) => g.id),
-            openedAt: clock(),
+            openedAt,
           });
           if (!form) {
             return ctx.respond.reply(message([text('There are no games to choose yet.')]));

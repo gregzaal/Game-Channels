@@ -10,10 +10,17 @@ import { INVITE_PERMISSIONS, inviteUrl, missingPermissions } from '../../discord
 import { InteractionRouter } from '../../interactions/router.js';
 import { GuildDispatcher } from '../../runtime/dispatcher.js';
 import { fakeLogger } from '../../runtime/testUtils.js';
-import { fakeInteraction, GUILD, type FakeOptions, type Kind } from '../../test/interactions.js';
+import {
+  fakeInteraction,
+  GUILD,
+  USER,
+  type FakeOptions,
+  type Kind,
+} from '../../test/interactions.js';
 import { ids } from '../../ui/ids.js';
 import type { AddGameResult, GamesService, OpenProblem, Progress } from '../games/service.js';
 import type { MessageView } from '../../ui/components.js';
+import { CardPermissions } from '../manage/permissions.js';
 import { greetServer, helloChannel, type HelloDeps } from './hello.js';
 import { setupFeatures, tickedIn, type SetupDeps } from './index.js';
 
@@ -63,6 +70,8 @@ function setup(overrides: Partial<SetupDeps> = {}) {
       game: async () => null,
       space: async () => ({ channels: 9, roles: 3, categories: [], archived: 0, threads: 0 }),
       switchOn: async () => ({ done: 0, total: 0, failed: 0 }),
+      isDirectoryOff: async () => false,
+      bringBackDirectory: async () => undefined,
       setPaused: async (_id, paused) => void (state = paused ? 'paused' : 'on'),
       addGame: async () => ({ result: 'started', gameId: 1 }),
       checkChannel: async () => ({ result: 'ok' }),
@@ -200,16 +209,37 @@ describe('/setup', () => {
     expect((await silent.run('button', ids.setup.preview())).said()).toContain('which role');
   });
 
-  it('refuses strangers on a public button only', async () => {
+  // Members have private messages too, so one says nothing about who may press.
+  it('refuses strangers, on a private message too', async () => {
     const t = setup();
-    for (const id of [ids.setup.open(), ids.setup.welcome(true)]) {
-      const refused = await t.run('button', id, { permissions: 0n });
-      expect(refused.said()).toContain('permission');
+    for (const ephemeral of [false, true]) {
+      for (const id of [ids.setup.open(), ids.setup.welcome(true)]) {
+        const refused = await t.run('button', id, { permissions: 0n, ephemeral });
+        expect(refused.said()).toContain('permission');
+      }
     }
     expect(t.stored().welcome.enabled).toBe(false);
-    // On a message only they see, which they got from a command they may use.
-    await t.run('button', ids.setup.welcome(true), { permissions: 0n, ephemeral: true });
+  });
+
+  it('lets the parts of /addgame and /welcome-message work for who may use those', async () => {
+    const granted = {
+      id: 'welcome-message',
+      permissions: [{ id: USER, type: 2, permission: true }],
+    };
+    const permissions = new CardPermissions({
+      applicationId: 'app',
+      commandId: (name) => name,
+      fetch: async () => [granted],
+    });
+    const t = setup({ permissions });
+    await t.run('button', ids.setup.welcome(true), { permissions: 0n });
     expect(t.stored().welcome.enabled).toBe(true);
+    expect((await t.run('button', ids.setup.back(), { permissions: 0n })).said()).toContain(
+      "don't have permission",
+    );
+    const moderator = { permissions: PermissionFlagsBits.ManageChannels, userId: '3' };
+    expect((await t.run('button', ids.setup.add(), moderator)).shown).toHaveLength(1);
+    expect((await t.run('button', ids.setup.rules(), moderator)).shown).toHaveLength(0);
   });
 });
 

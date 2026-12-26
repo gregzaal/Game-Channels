@@ -130,6 +130,30 @@ describe('the picker', () => {
     expect(t.mine.has(1)).toBe(false);
   });
 
+  // Regression: the time was read after the games, so a join in between was undone.
+  it('leaves alone a game joined while the form was being made', async () => {
+    let now = 1_000_000;
+    const fake = fakeService();
+    const all = fake.service.games.getMockImplementation()!;
+    fake.service.games.mockImplementation(async () => {
+      now += 5;
+      fake.mine.set(1, new Date(now));
+      now += 5;
+      return all();
+    });
+    const features = directoryFeatures({
+      service: fake.service,
+      privacyUrl: 'https://example.com/privacy',
+      now: () => now,
+    });
+    const t = testRouter(features);
+    const open = await t.run('button', ids.dir.choose());
+    const { custom_id: id } = open.shown[0]!.toJSON();
+    fake.service.games.mockImplementation(all);
+    await t.run('modal', id, { fields: submit([2]) });
+    expect(fake.service.choose).toHaveBeenCalledWith(expect.anything(), { join: [2], leave: [] });
+  });
+
   it('skips a game deleted between opening and sending', async () => {
     const t = setup();
     const openedAt = Date.now();

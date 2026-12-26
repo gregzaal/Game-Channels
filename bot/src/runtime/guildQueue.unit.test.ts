@@ -20,6 +20,21 @@ describe('GuildQueue', () => {
     expect(order).toEqual([1, 2]);
   });
 
+  it('runs urgent tasks before others that wait, in their own order', async () => {
+    const q = makeQueue();
+    const order: string[] = [];
+    const add = (name: string, urgent?: boolean) =>
+      q.enqueue(name, async () => void order.push(name), urgent ? { urgent } : {});
+    await Promise.all([
+      add('running'),
+      add('later 1'),
+      add('now 1', true),
+      add('later 2'),
+      add('now 2', true),
+    ]);
+    expect(order).toEqual(['running', 'now 1', 'now 2', 'later 1', 'later 2']);
+  });
+
   it('resolves with the task result', async () => {
     const q = makeQueue();
     await expect(q.enqueue('t', async () => 42)).resolves.toBe(42);

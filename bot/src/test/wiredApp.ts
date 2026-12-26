@@ -28,7 +28,12 @@ import { INVITE_PERMISSIONS } from '../discord/permissions.js';
 import { buildGatewayClient } from '../gateway/client.js';
 import { GuildDispatcher } from '../runtime/dispatcher.js';
 import { fakeLogger } from '../runtime/testUtils.js';
-import { DiscordRefusal, FakeGuild, type FakeChannel } from '../../../core/src/test/fakeGuild.js';
+import {
+  DiscordRefusal,
+  FakeGuild,
+  type FakeChannel,
+  type FakeThread,
+} from '../../../core/src/test/fakeGuild.js';
 import type { PgTestEnv } from './pgContainer.js';
 
 export const GUILD = '100000000000000001';
@@ -50,9 +55,11 @@ export interface Screen {
   text: () => string;
   /** The first message, with its latest edit, to press buttons on. */
   message: Json;
+  /** The form that was opened. */
+  form: () => Json;
 }
 
-const seed: CatalogueSeed = {
+const SEED: CatalogueSeed = {
   version: 1,
   games: [
     { name: 'Factorio', kind: 'game' },
@@ -70,6 +77,14 @@ export class WiredApp {
   /** Every request, as `METHOD /route`. */
   readonly requests: string[] = [];
   commandPermissions: Json[] = [];
+  /** How long Discord takes to answer a request. */
+  latencyMs = 0;
+  /** What ran in the server's queue, and from when to when. */
+  turns: { name: string; from: number; to: number }[] = [];
+  /** How often the bot asked the gateway for members. */
+  lookups = 0;
+  /** Called with each answer to an interaction, as it arrives. */
+  onAnswer: ((token: string) => void) | undefined;
   app!: App;
   client!: Client;
   private dispatcher!: GuildDispatcher;
@@ -80,19 +95,47 @@ export class WiredApp {
   private inFlight = 0;
   private connected = false;
   private told = new Map<string, string>();
+  /** Channels that changed since Discord last told anyone. */
+  private changed: Set<string> | 'any' = new Set();
+  private toldRoles = new Map<string, string>();
   private nextInteraction = 1;
   private readonly answers = new Map<string, Json[]>();
   private onRequest: ((request: string) => void) | undefined;
 
-  private constructor(private readonly env: PgTestEnv) {
+  private constructor(
+    private readonly env: PgTestEnv,
+    private readonly seed: CatalogueSeed,
+  ) {
     this.guild = new FakeGuild(INVITE_PERMISSIONS, GUILD, BOT, () => this.now().getTime());
     this.guild.people.add(ADMIN);
     this.guild.roles.set(BOT_ROLE, new Set([BOT]));
+    this.guild.onChange = (ids) => {
+      if (this.changed !== 'any') for (const id of ids) this.changed.add(id);
+    };
+    this.guild.onDelete = () => (this.changed = 'any');
+    this.guild.onRole = (_, userId) => {
+      if (userId === undefined) return;
+      setImmediate(() =>
+        this.packet('GUILD_MEMBER_UPDATE', { guild_id: GUILD, ...this.member(userId) }),
+      );
+    };
+    this.guild.onThread = (id) =>
+      setImmediate(() =>
+        this.guild.threads.has(id)
+          ? this.packet('THREAD_MEMBERS_UPDATE', { guild_id: GUILD, id, member_count: 1 })
+          : this.packet('THREAD_DELETE', { guild_id: GUILD, id, parent_id: null, type: 12 }),
+      );
   }
 
-  static async create(env: PgTestEnv): Promise<WiredApp> {
+  /** @param prepare Changes the server before the bot first sees it. */
+  static async create(
+    env: PgTestEnv,
+    { seed = SEED, prepare }: { seed?: CatalogueSeed; prepare?: (t: WiredApp) => void } = {},
+  ): Promise<WiredApp> {
     await env.handle.pool.query('DELETE FROM guilds; DELETE FROM play_activity');
-    const world = new WiredApp(env);
+    await env.handle.pool.query('DELETE FROM runtime_flags');
+    const world = new WiredApp(env, seed);
+    prepare?.(world);
     await world.start();
     return world;
   }
@@ -115,6 +158,7 @@ export class WiredApp {
     this.client.token = 'fake';
     this.client.rest.setToken('fake');
     this.dispatcher = new GuildDispatcher({ logger });
+    this.noteTurns(this.dispatcher);
     this.notifier = new PgNotifier(this.env.connectionString, logger);
     await this.notifier.connect();
     const guilds = new GuildRepository(db);
@@ -145,7 +189,7 @@ export class WiredApp {
       peak: () => undefined,
       report: () => undefined,
       logger,
-      seed,
+      seed: this.seed,
       now: () => this.now(),
       schedule: (ms, fn) => {
         const timer = { at: this.now().getTime() + ms, fn };
@@ -173,6 +217,8 @@ export class WiredApp {
       shard: [0, 1],
     });
     this.told = new Map(this.channels().map((c) => [String(c.id), JSON.stringify(c)]));
+    this.changed = new Set();
+    this.toldRoles = this.roles();
     this.packet('GUILD_CREATE', this.guildPayload());
     (ws as unknown as { triggerClientReady(): void }).triggerClientReady();
     await this.settle();
@@ -214,6 +260,24 @@ export class WiredApp {
         this.inFlight > 0 || this.dispatcher.totalDepth() > 0 || pool.idleCount < pool.totalCount;
       quiet = busy ? 0 : quiet + 1;
     }
+  }
+
+  private noteTurns(dispatcher: GuildDispatcher): void {
+    const dispatch = dispatcher.dispatch.bind(dispatcher);
+    dispatcher.dispatch = (guildId, name, task, options) =>
+      dispatch(
+        guildId,
+        name,
+        async () => {
+          const from = performance.now();
+          try {
+            return await task();
+          } finally {
+            this.turns.push({ name, from, to: performance.now() });
+          }
+        },
+        options,
+      );
   }
 
   /** Lets time pass, with every timer, and a look at who plays what at the end. */
@@ -281,7 +345,15 @@ export class WiredApp {
   /** A person deletes a channel in Discord. */
   deletesChannel(id: string): void {
     this.guild.byHand(() => this.guild.deleteChannel(id));
-    this.tellChannels();
+    this.tell();
+  }
+
+  /** A person syncs a channel's permissions with its category, which only knows the bot. */
+  resetsPermissions(name: string): void {
+    const { id, parentId } = this.channel(name);
+    const overwrites = [...this.guild.channel(parentId!).overwrites.values()];
+    this.guild.byHand(() => this.guild.editChannel(id, { overwrites }));
+    this.tell();
   }
 
   command(
@@ -289,14 +361,7 @@ export class WiredApp {
     options: Record<string, string> = {},
     from: { userId?: string; channelId?: string } = {},
   ): Promise<Screen> {
-    return this.interact(InteractionType.ApplicationCommand, from, {
-      data: {
-        id: '300000000000000001',
-        name,
-        type: ApplicationCommandType.ChatInput,
-        options: Object.entries(options).map(([key, value]) => ({ name: key, type: 3, value })),
-      },
-    });
+    return this.interact(InteractionType.ApplicationCommand, from, command(name, options));
   }
 
   press(
@@ -315,11 +380,60 @@ export class WiredApp {
     });
   }
 
+  /**
+   * Sends the form a press opened, as it stands apart from `fields`. A field the form doesn't
+   * have is an error.
+   */
+  submit(
+    screen: Screen,
+    fields: Record<string, string | string[]> = {},
+    from: { userId?: string; channelId?: string } = {},
+  ): Promise<Screen> {
+    const form = screen.form();
+    const left = new Map(Object.entries(fields));
+    const components = (form.components as Json[]).map((part) => {
+      const control = part.component as Json | undefined;
+      if (!control) return { type: part.type, id: 1 };
+      const id = String(control.custom_id);
+      const given = left.get(id);
+      left.delete(id);
+      return {
+        type: part.type,
+        id: 1,
+        component: { type: control.type, id: 2, custom_id: id, ...filled(control, given) },
+      };
+    });
+    if (left.size > 0) throw new Error(`the form has no ${[...left.keys()].join(', ')}`);
+    return this.interact(InteractionType.ModalSubmit, from, {
+      message: message({ author: { id: BOT }, flags: MessageFlags.Ephemeral }),
+      data: { custom_id: form.custom_id, components },
+    });
+  }
+
   private async interact(
     type: InteractionType,
     from: { userId?: string; channelId?: string },
     rest: Json,
   ): Promise<Screen> {
+    const { screen } = this.send(type, from, rest);
+    await this.settle();
+    return screen;
+  }
+
+  /** A command, without waiting for what comes of it. `token` is what {@link onAnswer} gets. */
+  sendCommand(
+    name: string,
+    options: Record<string, string>,
+    userId: string,
+  ): { token: string; screen: Screen } {
+    return this.send(InteractionType.ApplicationCommand, { userId }, command(name, options));
+  }
+
+  private send(
+    type: InteractionType,
+    from: { userId?: string; channelId?: string },
+    rest: Json,
+  ): { token: string; screen: Screen } {
     const userId = from.userId ?? ADMIN;
     const n = this.nextInteraction++;
     const token = `token${n}`;
@@ -346,15 +460,20 @@ export class WiredApp {
       attachment_size_limit: 1,
       ...rest,
     });
-    await this.settle();
-    return {
+    const screen: Screen = {
       answers,
       all: () => JSON.stringify(answers),
       text: () => JSON.stringify(answers.at(-1) ?? null),
       get message() {
         return message({ ...answers.find((a) => a.components), author: { id: BOT } });
       },
+      form: () => {
+        const last = answers.at(-1);
+        if (!last?.title) throw new Error(`no form was opened, but ${JSON.stringify(last)}`);
+        return last;
+      },
     };
+    return { token, screen };
   }
 
   // -- What came of it ------------------------------------------------------------------------
@@ -400,6 +519,7 @@ export class WiredApp {
 
   private onGatewaySend(sent: Json): void {
     const { guild_id, user_ids, nonce } = sent.d as { user_ids: string[] } & Json;
+    this.lookups += 1;
     this.inFlight += 1;
     setImmediate(() => {
       this.inFlight -= 1;
@@ -415,21 +535,47 @@ export class WiredApp {
     });
   }
 
-  /** Sends an event for every channel that is not as Discord last described it. */
-  private tellChannels(): void {
-    const now = new Map(this.channels().map((c) => [String(c.id), c]));
-    for (const [id, before] of [...this.told]) {
-      if (now.has(id)) continue;
-      this.told.delete(id);
-      this.packet('CHANNEL_DELETE', JSON.parse(before));
-    }
-    for (const [id, channel] of now) {
-      const after = JSON.stringify(channel);
+  /** Sends an event for everything that is not as Discord last described it. */
+  private tell(): void {
+    this.tellRoles();
+    const { changed } = this;
+    this.changed = new Set();
+    // Looking at every channel after every request would take longer than the bot does.
+    const ids = changed === 'any' ? [...this.told.keys(), ...this.guild.channels.keys()] : changed;
+    for (const id of new Set(ids)) {
+      const channel = this.guild.channels.get(id);
       const before = this.told.get(id);
+      if (!channel) {
+        this.told.delete(id);
+        if (before) this.packet('CHANNEL_DELETE', JSON.parse(before));
+        continue;
+      }
+      const payload = this.channelPayload(channel);
+      const after = JSON.stringify(payload);
       if (after === before) continue;
       this.told.set(id, after);
-      this.packet(before ? 'CHANNEL_UPDATE' : 'CHANNEL_CREATE', channel);
+      this.packet(before ? 'CHANNEL_UPDATE' : 'CHANNEL_CREATE', payload);
     }
+  }
+
+  private tellRoles(): void {
+    const now = this.roles();
+    for (const [id, role] of now) {
+      const before = this.toldRoles.get(id);
+      if (role === before) continue;
+      this.packet(before ? 'GUILD_ROLE_UPDATE' : 'GUILD_ROLE_CREATE', {
+        guild_id: GUILD,
+        role: JSON.parse(role) as Json,
+      });
+    }
+    for (const id of this.toldRoles.keys()) {
+      if (!now.has(id)) this.packet('GUILD_ROLE_DELETE', { guild_id: GUILD, role_id: id });
+    }
+    this.toldRoles = now;
+  }
+
+  private roles(): Map<string, string> {
+    return new Map(this.rolePayloads().map((r) => [String(r.id), JSON.stringify(r)]));
   }
 
   private readonly makeRequest: MakeRequest = async (url, init) => {
@@ -440,11 +586,14 @@ export class WiredApp {
       typeof init.body === 'string' ? (JSON.parse(init.body) as Json | Json[]) : undefined;
     this.inFlight += 1;
     try {
-      await new Promise((resolve) => setImmediate(resolve));
+      await (this.latencyMs > 0
+        ? new Promise((resolve) => setTimeout(resolve, this.latencyMs))
+        : new Promise((resolve) => setImmediate(resolve)));
       this.requests.push(`${method} ${path}`);
       this.onRequest?.(`${method} ${path}`);
-      const answer = this.answer(method, path.split('/').slice(1), body);
-      setImmediate(() => this.tellChannels());
+      const query = new URL(url).searchParams;
+      const answer = this.answer(method, path.split('/').slice(1), body, query);
+      setImmediate(() => this.tell());
       return respond(answer === undefined ? 204 : 200, answer);
     } catch (err) {
       if (!(err instanceof DiscordRefusal)) throw err;
@@ -455,9 +604,14 @@ export class WiredApp {
     }
   };
 
-  private answer(method: string, path: string[], body: Json | Json[] | undefined): unknown {
+  private answer(
+    method: string,
+    path: string[],
+    body: Json | Json[] | undefined,
+    query: URLSearchParams,
+  ): unknown {
     const { guild } = this;
-    const [root, id = '', part, sub] = path;
+    const [root, id = '', part, sub, kind, last = ''] = path;
     const one = (body ?? {}) as Json;
     const user = (userId: string) => this.user(userId);
     switch (`${method} ${root}${part ? `/${part}` : ''}`) {
@@ -478,10 +632,66 @@ export class WiredApp {
         );
       case 'PATCH guilds/channels':
         guild.setPositions(body as { id: string; position: number }[]);
+        this.changed = 'any';
         return undefined;
-      case 'GET channels':
-        return this.channelPayload(guild.channel(id));
+      case 'GET guilds/roles':
+        return this.rolePayloads();
+      case 'POST guilds/roles': {
+        const roleId = guild.createRole(String(one.name));
+        return this.rolePayloads().find((r) => r.id === roleId);
+      }
+      case 'PATCH guilds/roles':
+        guild.roleInfo.get(sub!)!.name = String(one.name);
+        return undefined;
+      case 'DELETE guilds/roles':
+        guild.deleteRole(sub!);
+        return undefined;
+      case 'GET guilds/members': {
+        if (sub) {
+          if (!guild.people.has(sub)) throw new DiscordRefusal(10007, 'unknown member');
+          return this.member(sub);
+        }
+        const after = BigInt(query.get('after') ?? 0);
+        return [...guild.people]
+          .filter((p) => BigInt(p) > after)
+          .sort()
+          .slice(0, Number(query.get('limit')))
+          .map((p) => this.member(p));
+      }
+      case 'PUT guilds/members':
+        guild.grantRole(sub!, last);
+        return undefined;
+      case 'DELETE guilds/members':
+        guild.revokeRole(sub!, last);
+        return undefined;
+      case 'GET guilds/threads':
+        return this.threadList((t) => !t.archived);
+      case 'GET channels/threads':
+        // `kind` is `public` or `private`. The bot only makes private ones.
+        return this.threadList((t) => t.archived && t.parentId === id && kind === 'private');
+      case 'POST channels/threads': {
+        const thread = guild.createThread({ parentId: id, name: String(one.name) });
+        // Whoever makes one is in it.
+        thread.members.add(BOT);
+        return threadPayload(thread);
+      }
+      case 'GET channels/thread-members':
+        return [...guild.thread(id).members].map((user_id) => ({ user_id, id }));
+      case 'PUT channels/thread-members':
+        guild.addToThread(id, sub!);
+        return undefined;
+      case 'DELETE channels/thread-members':
+        guild.removeFromThread(id, sub!);
+        return undefined;
+      case 'GET channels': {
+        const thread = guild.threads.get(id);
+        return thread ? threadPayload(thread) : this.channelPayload(guild.channel(id));
+      }
       case 'PATCH channels':
+        if (guild.threads.has(id)) {
+          guild.editThread(id, one);
+          return threadPayload(guild.thread(id));
+        }
         return this.channelPayload(
           guild.editChannel(id, {
             ...(one.name === undefined ? {} : { name: String(one.name) }),
@@ -503,18 +713,21 @@ export class WiredApp {
       case 'POST channels/messages':
         return message({ id: guild.sendMessage(id, body), author: user(BOT) });
       case 'GET channels/messages': {
-        const list = guild
-          .channel(id)
-          .messages.map((m) =>
-            message({ ...(m.body as Json), id: m.id, author: user(m.authorId) }),
-          );
-        if (!sub) return list;
+        const list = (guild.threads.get(id) ?? guild.channel(id)).messages.map((m) =>
+          message({
+            ...(typeof m.body === 'string' ? { content: m.body } : (m.body as Json)),
+            id: m.id,
+            author: user(m.authorId),
+          }),
+        );
+        if (!sub) return list.slice(0, Number(query.get('limit') ?? 50));
         const found = list.find((m) => m.id === sub);
         if (!found) throw new DiscordRefusal(10008, 'unknown message');
         return found;
       }
       case 'PATCH channels/messages': {
-        const found = guild.channel(id).messages.find((m) => m.id === sub);
+        const place = guild.threads.get(id) ?? guild.channel(id);
+        const found = place.messages.find((m) => m.id === sub);
         if (!found) throw new DiscordRefusal(10008, 'unknown message');
         found.body = body;
         return message({ ...one, id: sub, author: user(BOT) });
@@ -523,11 +736,13 @@ export class WiredApp {
     }
     if (root === 'interactions') {
       if (one.data) this.answers.get(part!)?.push(one.data as Json);
+      this.onAnswer?.(part!);
       return undefined;
     }
     if (root === 'webhooks') {
       if (method === 'DELETE') return undefined;
       this.answers.get(part!)?.push(one);
+      this.onAnswer?.(part!);
       return message({ ...one, author: user(BOT) });
     }
     throw new Error(`the fake Discord does not know ${method} /${path.join('/')}`);
@@ -579,6 +794,7 @@ export class WiredApp {
       name: c.name,
       position: c.position,
       parent_id: c.parentId,
+      last_message_id: c.lastMessageId,
       flags: 0,
       permission_overwrites: [...c.overwrites.values()].map((o) => ({
         id: o.id,
@@ -589,19 +805,33 @@ export class WiredApp {
     };
   }
 
-  private guildPayload(): Json {
+  private threadList(include: (thread: FakeThread) => boolean): Json {
+    const threads = [...this.guild.threads.values()].filter(include).map(threadPayload);
+    return { threads, members: [], has_more: false };
+  }
+
+  private rolePayloads(): Json[] {
     const role = (id: string, name: string, permissions: bigint, position: number): Json => ({
       id,
       name,
       permissions: String(permissions),
       position,
       color: 0,
+      colors: { primary_color: 0, secondary_color: null, tertiary_color: null },
       hoist: false,
       managed: false,
       mentionable: false,
       flags: 0,
     });
     const others = [...this.guild.roles.keys()].filter((id) => id !== GUILD && id !== BOT_ROLE);
+    return [
+      role(GUILD, '@everyone', 1024n, 0),
+      role(BOT_ROLE, 'Bot', this.guild.botPermissions, 50),
+      ...others.map((id) => role(id, this.guild.roleInfo.get(id)?.name ?? 'Role', 0n, 1)),
+    ];
+  }
+
+  private guildPayload(): Json {
     return {
       id: GUILD,
       name: 'Test',
@@ -618,11 +848,7 @@ export class WiredApp {
       stage_instances: [],
       guild_scheduled_events: [],
       soundboard_sounds: [],
-      roles: [
-        role(GUILD, '@everyone', 1024n, 0),
-        role(BOT_ROLE, 'Bot', this.guild.botPermissions, 50),
-        ...others.map((id, i) => role(id, `Role ${i}`, 0n, i + 1)),
-      ],
+      roles: this.rolePayloads(),
       members: [this.member(BOT), this.member(ADMIN)],
       presences: [...this.playing.keys()].map((id) => this.presence(id)),
       channels: this.channels(),
@@ -636,6 +862,30 @@ export class WiredApp {
     const logger: unknown = { ...fakeLogger(), warn: keep, error: keep, child: () => logger };
     return logger as Logger;
   }
+}
+
+function command(name: string, options: Record<string, string>): Json {
+  return {
+    data: {
+      id: '300000000000000001',
+      name,
+      type: ApplicationCommandType.ChatInput,
+      options: Object.entries(options).map(([key, value]) => ({ name: key, type: 3, value })),
+    },
+  };
+}
+
+/** What a control of a form holds when it is sent: what someone chose, or what it started with. */
+function filled(control: Json, given: string | string[] | undefined): Json {
+  const several = ![ComponentType.TextInput, ComponentType.RadioGroup].includes(
+    control.type as ComponentType,
+  );
+  if (given !== undefined) return several ? { values: [given].flat() } : { value: given };
+  const options = (control.options ?? []) as { value: string; default?: boolean }[];
+  const ticked = options.filter((o) => o.default).map((o) => o.value);
+  const defaults = (control.default_values ?? []) as { id: string }[];
+  if (several) return { values: [...ticked, ...defaults.map((d) => d.id)] };
+  return { value: control.value ?? ticked[0] ?? null };
 }
 
 function message(over: Json): Json {
@@ -656,6 +906,27 @@ function message(over: Json): Json {
     components: [],
     ...over,
     flags: Number(over.flags ?? 0) & (MessageFlags.Ephemeral | MessageFlags.IsComponentsV2),
+  };
+}
+
+function threadPayload(thread: FakeThread): Json {
+  return {
+    id: thread.id,
+    guild_id: GUILD,
+    type: ChannelType.PrivateThread,
+    name: thread.name,
+    parent_id: thread.parentId,
+    owner_id: thread.ownerId,
+    last_message_id: thread.lastMessageId,
+    message_count: thread.messages.length,
+    member_count: thread.members.size,
+    thread_metadata: {
+      archived: thread.archived,
+      locked: thread.locked,
+      auto_archive_duration: 10_080,
+      archive_timestamp: '2026-01-01T00:00:00.000Z',
+      invitable: false,
+    },
   };
 }
 

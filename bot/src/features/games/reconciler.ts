@@ -1,13 +1,21 @@
-import { inspectOverwrites, type GuildGameRow, type MembershipRecord } from '@game-channels/core';
-import { mdName } from '../../ui/text.js';
+import {
+  inspectOverwrites,
+  utcDay,
+  type GuildGameRow,
+  type MembershipRecord,
+} from '@game-channels/core';
+import { chunk, mdName } from '../../ui/text.js';
 import { noteView } from '../../ui/views/updates.js';
-import type { AccessWriter, SyncResult } from './access.js';
+import { hasRoleAccess, placeOf, type AccessWriter, type SyncResult } from './access.js';
 import { subjects, type Cards } from './cards.js';
 import type { GamesContext } from './context.js';
 import type { ChannelInfo } from './discordActions.js';
-import { isOutage, type OperationEngine } from './engine.js';
+import type { OperationEngine } from './engine.js';
+import { nameOf, stateWithoutArchive, WITHOUT_CHANNEL, type Lifecycle } from './lifecycle.js';
 import type { PermissionCheck } from './permissions.js';
+import type { CategoryKind, Placement } from './placement.js';
 import type { Players } from './players.js';
+import type { RoleBudget, RoleWork } from './roles.js';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -15,7 +23,14 @@ const DAY_MS = 24 * 60 * MINUTE_MS;
 const EVENT_MS = 3_000;
 const RETRY_MS = [30_000, 2 * MINUTE_MS, 10 * MINUTE_MS];
 const LOOKUP_CHUNK = 100;
+/** Whose roles are compared in one turn. */
+const MEMBERS_PER_TURN = 1_000;
 const MAX_PASSES = 4;
+const AREAS = ['games_category', 'archive_category'] as const satisfies CategoryKind[];
+/** States in which nothing is being done to a game's channel, so a difference means something. */
+const SETTLED: readonly GuildGameRow['state'][] = ['active', 'archived'];
+/** After Discord didn't answer in the middle of a pass. */
+const CUT_SHORT_MS = 10 * 60_000;
 /** Finished operations are kept this long, to see what happened. */
 const KEEP_OPERATIONS_MS = 30 * DAY_MS;
 
@@ -26,6 +41,16 @@ export function dailyMinute(guildId: string): number {
   return Number((BigInt(guildId) >> 22n) % 1440n);
 }
 
+function byGame(rows: readonly MembershipRecord[]): Map<number, MembershipRecord[]> {
+  const games = new Map<number, MembershipRecord[]>();
+  for (const row of rows) {
+    const list = games.get(row.guildGameId);
+    if (list) list.push(row);
+    else games.set(row.guildGameId, [row]);
+  }
+  return games;
+}
+
 export interface ReconcilerDeps {
   ctx: GamesContext;
   engine: OperationEngine;
@@ -33,6 +58,17 @@ export interface ReconcilerDeps {
   players: Players;
   cards: Cards;
   permissions: PermissionCheck;
+  roles: RoleWork;
+  budget: RoleBudget;
+  lifecycle: Lifecycle;
+  placement: Placement;
+  archives: Placement;
+  /** Parts of the pass that belong to other modules. Each runs in a turn of its own. */
+  chores: readonly {
+    name: string;
+    when: 'always' | 'daily';
+    run: (guildId: string) => Promise<void>;
+  }[];
   /** Servers this process is connected to. */
   guildIds: () => Iterable<string>;
 }
@@ -48,12 +84,24 @@ export interface ReconcilerDeps {
  * Every finding is handled in a turn of its own, so members don't wait for a long pass.
  */
 export class Reconciler {
-  private readonly events = new Map<string, Set<string>>();
+  private readonly events = new Map<
+    string,
+    { ids: Set<string>; members: Map<string, readonly string[]> }
+  >();
+  /** Whether to start over when done. */
+  private readonly finishing = new Map<string, boolean>();
   private readonly retries = new Map<string, number>();
   /** People with an entry of their own on a channel who turned out to be bots. */
   private readonly bots = new Set<string>();
   private lastMinute: number | undefined;
   private passes = 0;
+  /** The pass of a server that is running, and the one after it, which every other asks for. */
+  private readonly passing = new Map<
+    string,
+    { work: Promise<void>; next?: { reason: ReconcileReason; work: Promise<void> } }
+  >();
+  /** Servers whose pass ended early, and starts again soon. */
+  private readonly cutShort = new Set<string>();
   private readonly queue: (() => void)[] = [];
 
   private readonly dailyListeners = new Set<(guildId: string) => void>();
@@ -96,34 +144,150 @@ export class Reconciler {
 
   /** A channel was changed or deleted. Most often that was the bot itself. */
   channelEvent(guildId: string, channelId: string): void {
-    const waiting = this.events.get(guildId);
-    if (waiting) {
-      waiting.add(channelId);
-      return;
-    }
-    this.events.set(guildId, new Set([channelId]));
-    this.d.ctx.later(EVENT_MS, () => {
-      const ids = this.events.get(guildId) ?? new Set();
-      this.events.delete(guildId);
-      void this.d.ctx.run(guildId, 'changed channels', () => this.changed(guildId, ids));
-    });
+    this.waitingFor(guildId).ids.add(channelId);
   }
 
-  private async changed(guildId: string, channelIds: ReadonlySet<string>): Promise<void> {
-    const { discord, games, resources } = this.d.ctx.deps;
-    if ((await this.d.ctx.policy()).paused) return;
-    const channels = discord.cachedChannels(guildId);
-    if (!channels) return;
-    const byId = new Map(channels.map((c) => [c.id, c]));
-    const categories = await resources.list(guildId, 'games_category');
-    if (categories.some((c) => channelIds.has(c.discordId) && !byId.has(c.discordId))) {
-      await this.regather(guildId, 'deleted');
+  /** Someone's roles changed. Most often that was the bot itself as well. */
+  rolesEvent(guildId: string, userId: string, roles: readonly string[]): void {
+    this.waitingFor(guildId).members.set(userId, roles);
+  }
+
+  private waitingFor(guildId: string) {
+    const known = this.events.get(guildId);
+    if (known) return known;
+    const waiting = { ids: new Set<string>(), members: new Map<string, readonly string[]>() };
+    this.events.set(guildId, waiting);
+    this.d.ctx.later(EVENT_MS, () => {
+      this.events.delete(guildId);
+      void this.d.ctx.track(this.handleEvents(guildId, waiting.ids, waiting.members));
+    });
+    return waiting;
+  }
+
+  /** Never throws. */
+  private async handleEvents(
+    guildId: string,
+    ids: ReadonlySet<string>,
+    members: ReadonlyMap<string, readonly string[]>,
+  ): Promise<void> {
+    const { ctx } = this.d;
+    if (ids.size > 0) {
+      const suspects = await ctx.run(guildId, 'changed channels', () => this.changed(guildId, ids));
+      if (!(await this.inspectAll(guildId, suspects ?? []))) this.passSoon(guildId);
     }
-    for (const game of await games.list(guildId, ['active'])) {
-      if (!game.channelId || !channelIds.has(game.channelId)) continue;
-      const rows = await this.d.ctx.deps.memberships.ofGame(game.id);
-      if (this.looksWrong(game, byId.get(game.channelId), rows))
-        await this.inspect(guildId, game.id);
+    for (const some of chunk([...members], MEMBERS_PER_TURN)) {
+      const differ = await ctx.run(guildId, 'changed roles', () => this.roleChanges(guildId, some));
+      // Nothing to compare, so the rest needn't be looked at either.
+      if (!differ) return;
+      for (const userId of differ) {
+        await ctx.run(guildId, 'a changed role', () => this.roleChanged(guildId, userId));
+      }
+    }
+  }
+
+  /** @param changed ids of channels, threads and roles. Returns games to look at closely. */
+  private async changed(guildId: string, changed: ReadonlySet<string>): Promise<number[]> {
+    const { discord, games, memberships, resources } = this.d.ctx.deps;
+    if ((await this.d.ctx.policy()).paused) return [];
+    const channels = discord.cachedChannels(guildId);
+    if (!channels) return [];
+    const suspects: number[] = [];
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    for (const kind of AREAS) {
+      const categories = await resources.list(guildId, kind);
+      if (categories.some((c) => changed.has(c.discordId) && !byId.has(c.discordId))) {
+        await this.regather(guildId, 'deleted', kind);
+      }
+    }
+    const concerned: GuildGameRow[] = [];
+    for (const game of await games.list(guildId, SETTLED)) {
+      if (game.accessMode === 'thread') {
+        if (changed.has(game.threadId ?? '')) suspects.push(game.id);
+      } else if (changed.has(game.channelId ?? '') || changed.has(game.roleId ?? '')) {
+        concerned.push(game);
+      }
+    }
+    const rows = byGame(await memberships.ofGames(concerned.map((g) => g.id)));
+    for (const game of concerned) {
+      const channel = byId.get(game.channelId ?? '');
+      if (this.looksWrong(game, channel, rows.get(game.id) ?? [])) suspects.push(game.id);
+    }
+    return suspects;
+  }
+
+  /** One turn each. False when Discord didn't answer, after which the rest isn't tried. */
+  private async inspectAll(guildId: string, gameIds: readonly number[]): Promise<boolean> {
+    for (const gameId of gameIds) {
+      const done = await this.d.ctx.run(guildId, 'settle a difference', async () => {
+        await this.inspect(guildId, gameId);
+        return true;
+      });
+      if (!done) return false;
+    }
+    return true;
+  }
+
+  /** Whose memberships don't fit the roles they now have. Null when no game has a role. */
+  private async roleChanges(
+    guildId: string,
+    members: readonly (readonly [userId: string, roles: readonly string[]])[],
+  ): Promise<string[] | null> {
+    if ((await this.d.ctx.policy()).paused) return null;
+    const people = members.filter(
+      ([id]) => !this.bots.has(id) && id !== this.d.ctx.deps.discord.botId,
+    );
+    const differ = await this.compareRoles(guildId, people);
+    return differ && [...differ.keys()];
+  }
+
+  /**
+   * Which games people should join or leave, going by their roles. Reads the database twice,
+   * however many people there are, because a pass brings everyone in the server.
+   */
+  private async compareRoles(
+    guildId: string,
+    people: readonly (readonly [userId: string, roles: readonly string[]])[],
+  ): Promise<Map<string, { game: GuildGameRow; to: 'joined' | 'left' }[]> | null> {
+    const { discord, games, memberships } = this.d.ctx.deps;
+    const withRole = (await games.list(guildId, SETTLED)).filter((g) => g.accessMode === 'role');
+    const channels = discord.cachedChannels(guildId);
+    // Most servers have none, and this runs for every change to any member.
+    if (withRole.length === 0 || !channels) return null;
+    const rows = await memberships.ofPeople(
+      guildId,
+      people.map(([id]) => id),
+      withRole.map((g) => g.id),
+    );
+    const states = new Map(rows.map((r) => [`${r.userId}:${r.guildGameId}`, r.state]));
+    const byId = new Map(channels.map((c) => [c.id, c]));
+    const differ = new Map<string, { game: GuildGameRow; to: 'joined' | 'left' }[]>();
+    for (const [userId, held] of people) {
+      const changes = withRole.flatMap((game): { game: GuildGameRow; to: 'joined' | 'left' }[] => {
+        const has = held.includes(game.roleId ?? '');
+        const state = states.get(`${userId}:${game.id}`) ?? 'left';
+        if (state === 'joined' && !has) {
+          // An entry of their own lets them in as well.
+          const own = byId.get(game.channelId ?? '')?.overwrites ?? [];
+          return own.some((o) => o.id === userId) ? [] : [{ game, to: 'left' }];
+        }
+        return state === 'left' && has ? [{ game, to: 'joined' }] : [];
+      });
+      if (changes.length > 0) differ.set(userId, changes);
+    }
+    return differ;
+  }
+
+  /** A person gave or took a game's role by hand, which counts as joining or leaving. */
+  private async roleChanged(guildId: string, userId: string): Promise<void> {
+    const { discord, memberships } = this.d.ctx.deps;
+    // The event may be older than what the bot has done since.
+    const now = await discord.memberRoles(guildId, userId);
+    if (!now.ok) return;
+    const differ = await this.compareRoles(guildId, [[userId, now.value]]);
+    for (const { game, to } of differ?.get(userId) ?? []) {
+      const source = to === 'joined' ? 'found' : undefined;
+      await memberships.set(guildId, game.id, [userId], to, source);
+      this.d.ctx.changed(guildId);
     }
   }
 
@@ -131,6 +295,24 @@ export class Reconciler {
   unfinished(guildId: string): void {
     if (this.retries.has(guildId)) return;
     this.retry(guildId, 0);
+  }
+
+  /** Makes waiting changes now, a few in each turn. */
+  finishNow(guildId: string): void {
+    const again = this.finishing.has(guildId);
+    this.finishing.set(guildId, again);
+    // The run under way starts over for what was added since.
+    if (again) return;
+    void this.d.ctx.track(
+      this.finishAll(guildId)
+        .catch(() => false)
+        .then((ok) => {
+          const more = this.finishing.get(guildId);
+          this.finishing.delete(guildId);
+          if (!ok) this.unfinished(guildId);
+          else if (more) this.finishNow(guildId);
+        }),
+    );
   }
 
   private retry(guildId: string, attempt: number): void {
@@ -149,8 +331,39 @@ export class Reconciler {
 
   // -- The pass -------------------------------------------------------------------------------
 
-  /** Never throws. Does nothing for a server Discord hasn't sent. */
-  async run(guildId: string, reason: ReconcileReason): Promise<void> {
+  /**
+   * Never throws. Does nothing for a server Discord hasn't sent.
+   *
+   * A server has one pass at a time. Whoever asks for one meanwhile shares the next, so that
+   * no server can take the places of all others.
+   */
+  run(guildId: string, reason: ReconcileReason): Promise<void> {
+    const current = this.passing.get(guildId);
+    if (current) {
+      if (current.next) {
+        if (reason === 'daily') current.next.reason = reason;
+        return current.next.work;
+      }
+      const next = { reason, work: Promise.resolve() };
+      next.work = this.d.ctx.track(current.work.then(() => this.run(guildId, next.reason)));
+      current.next = next;
+      return next.work;
+    }
+    const work = this.inPlace(guildId, reason).then(() => void this.passing.delete(guildId));
+    this.passing.set(guildId, { work });
+    return work;
+  }
+
+  private passSoon(guildId: string): void {
+    if (this.cutShort.has(guildId)) return;
+    this.cutShort.add(guildId);
+    this.d.ctx.later(CUT_SHORT_MS, () => {
+      this.cutShort.delete(guildId);
+      void this.run(guildId, 'resumed');
+    });
+  }
+
+  private async inPlace(guildId: string, reason: ReconcileReason): Promise<void> {
     // A start brings every server at once, and they share one database.
     if (this.passes >= MAX_PASSES) await new Promise<void>((resolve) => this.queue.push(resolve));
     this.passes += 1;
@@ -166,7 +379,7 @@ export class Reconciler {
 
   private async pass(guildId: string, reason: ReconcileReason): Promise<void> {
     const { ctx, engine, players } = this.d;
-    const { memberships } = ctx.deps;
+    const { discord, memberships, operations } = ctx.deps;
     const daily = reason === 'daily';
     const policy = await ctx.policy();
     if (policy.paused || (daily && policy.noDailyPass)) return;
@@ -177,10 +390,9 @@ export class Reconciler {
     );
     engine.wake(guildId);
     if (!suspects) return;
-    for (const gameId of suspects) {
-      await ctx.run(guildId, 'settle a difference', () => this.inspect(guildId, gameId));
-    }
+    if (!(await this.inspectAll(guildId, suspects))) return this.passSoon(guildId);
     if (daily) await this.findLeavers(guildId);
+    await ctx.run(guildId, 'roles', () => this.d.budget.consider(guildId));
     if (!(await this.finishAll(guildId))) this.unfinished(guildId);
 
     const missed = new Map<number, string[]>();
@@ -193,7 +405,23 @@ export class Reconciler {
         if (game) await players.add(game, userIds);
       });
     }
+    for (const chore of this.d.chores) {
+      if (daily || chore.when === 'always') {
+        await ctx.run(guildId, chore.name, () => chore.run(guildId));
+      }
+    }
     if (daily) {
+      for (const kind of AREAS) {
+        await ctx.run(guildId, 'look at categories', async () => {
+          const area = kind === 'games_category' ? this.d.placement : this.d.archives;
+          if (!discord.cachedChannels(guildId) || (await operations.running(guildId)).length > 0) {
+            return;
+          }
+          if (await area.isUntidy(guildId)) return this.regather(guildId, 'untidy', kind);
+          // One that emptied right before a restart.
+          await area.tidy(guildId);
+        });
+      }
       const before = new Date(ctx.now().getTime() - KEEP_OPERATIONS_MS);
       await ctx.deps.operations.deleteFinished(guildId, before);
     }
@@ -216,16 +444,22 @@ export class Reconciler {
     if (!discord.cachedChannels(guildId)) return null;
     const known = await games.list(guildId);
     await cards.postMissing(guildId);
-    if (known.length === 0) return null;
+    // The rest of the pass still has suggestions to post.
+    if (known.length === 0) return [];
     if (await permissions.hold(guildId)) return null;
     await permissions.clear(guildId);
 
     const running = new Set((await operations.running(guildId)).map((o) => o.guildGameId));
-    const today = ctx.now().toISOString().slice(0, 10);
     for (const game of known) {
-      const stuck = game.state === 'creating' && !running.has(game.id);
-      if (stuck) await players.restart(game, `resumed:${ctx.now().toISOString()}`);
-      else if (daily && game.state === 'blocked') await players.restart(game, today);
+      const idle = !running.has(game.id);
+      if (idle && game.state === 'creating') {
+        await players.restart(game, `resumed:${ctx.now().toISOString()}`);
+      } else if (daily && game.state === 'blocked') {
+        await players.restart(game, utcDay(ctx.now()));
+      } else if (idle && (game.state === 'archiving' || game.state === 'restoring')) {
+        // Its work ended without an end. Open for its people is the safe way out.
+        await this.d.lifecycle.restore(game, { by: 'person' });
+      }
     }
 
     const list = daily ? await discord.listChannels(guildId) : null;
@@ -233,28 +467,36 @@ export class Reconciler {
     const channels = list?.value ?? discord.cachedChannels(guildId);
     if (!channels) return null;
     const byId = new Map(channels.map((c) => [c.id, c]));
-    const categories = await resources.list(guildId, 'games_category');
-    if (categories.some((c) => !byId.has(c.discordId))) await this.regather(guildId, 'missing');
-
-    const rows = new Map<number, MembershipRecord[]>();
-    for (const row of await memberships.ofGuild(guildId)) {
-      const list = rows.get(row.guildGameId) ?? [];
-      list.push(row);
-      rows.set(row.guildGameId, list);
+    for (const kind of AREAS) {
+      const categories = await resources.list(guildId, kind);
+      if (categories.some((c) => !byId.has(c.discordId))) {
+        await this.regather(guildId, 'missing', kind);
+      }
     }
+
+    const rows = byGame(await memberships.ofGuild(guildId));
     return known
-      .filter((g) => g.state === 'active')
-      .filter((g) => this.looksWrong(g, byId.get(g.channelId ?? ''), rows.get(g.id) ?? []))
+      .filter((g) => SETTLED.includes(g.state))
+      .filter((g) =>
+        // Who is in a thread can only be asked for, one request each.
+        g.accessMode === 'thread'
+          ? daily
+          : this.looksWrong(g, byId.get(g.channelId ?? ''), rows.get(g.id) ?? []),
+      )
       .map((g) => g.id);
   }
 
-  private access(channel: ChannelInfo, rows: readonly MembershipRecord[], guildId: string) {
+  private access(channel: ChannelInfo, rows: readonly MembershipRecord[], game: GuildGameRow) {
+    const joined = rows.filter((m) => m.state === 'joined').map((m) => m.userId);
+    const own = this.d.access.ownEntries(channel.overwrites);
+    const direct = game.accessMode === 'direct';
     const found = inspectOverwrites({
-      guildId,
+      guildId: game.guildId,
       botId: this.d.ctx.deps.discord.botId,
       current: channel.overwrites,
-      roleId: null,
-      expected: rows.filter((m) => m.state === 'joined').map((m) => m.userId),
+      roleId: game.accessMode === 'role' ? game.roleId : null,
+      // With a role, not everyone has an entry of their own.
+      expected: direct ? joined : joined.filter((id) => own.has(id)),
     });
     // Whoever is on their way in or out is unfinished work and no surprise.
     const moving = new Set(
@@ -271,19 +513,27 @@ export class Reconciler {
     channel: ChannelInfo | undefined,
     rows: readonly MembershipRecord[],
   ): boolean {
-    if (!channel || channel.hidden) return true;
+    if (!channel || channel.hidden || this.roleIsGone(game)) return true;
     if (game.channelName !== null && channel.name !== game.channelName) return true;
     if (game.placedBy === 'bot' && channel.parentId !== game.parentId) return true;
-    const { reset, removed, found } = this.access(channel, rows, game.guildId);
+    const { reset, removed, found } = this.access(channel, rows, game);
     return reset || removed.length > 0 || found.length > 0;
+  }
+
+  private roleIsGone({ guildId, roleId }: GuildGameRow): boolean {
+    const roles = this.d.ctx.deps.discord.cachedRoleIds(guildId);
+    return roleId !== null && roles !== null && !roles.has(roleId);
   }
 
   /** Reads one game's channel from Discord and acts on what is different. */
   private async inspect(guildId: string, gameId: number): Promise<void> {
     const { ctx, cards } = this.d;
-    const { discord, games, memberships, lookup } = ctx.deps;
+    const { discord, games, memberships } = ctx.deps;
     const game = await games.get(guildId, gameId);
-    if (game?.state !== 'active' || !game.channelId) return;
+    if (!game || !SETTLED.includes(game.state)) return;
+    if (game.accessMode === 'thread') return this.inspectThread(game);
+    if (!game.channelId) return;
+    if (this.roleIsGone(game) && (await this.roleLost(game))) return;
     const fresh = await discord.getChannel(guildId, game.channelId);
     if (!fresh.ok && fresh.failure.kind === 'missing') return this.gone(game);
     if (!fresh.ok || fresh.value.hidden) {
@@ -298,20 +548,25 @@ export class Reconciler {
     await this.acceptPlace(game, channel);
 
     const rows = await memberships.ofGame(gameId);
-    const { reset, removed, found } = this.access(channel, rows, guildId);
+    const { reset, removed, found } = this.access(channel, rows, game);
     if (found.length > 0) {
-      const people = await lookup(guildId, found);
+      const people = ctx.members(guildId, found);
       const joined = found.filter((id) => people.get(id)?.bot === false);
       await memberships.set(guildId, gameId, joined, 'joined', 'found');
+      let writes = 0;
       for (const id of found) {
         if (people.get(id)?.bot) this.bots.add(id);
-        if (people.get(id) !== null) continue;
+        // Any more of them are for the next time, because nobody misses these.
+        if (people.get(id) !== null || ctx.isEnough(guildId, writes)) continue;
+        writes += 1;
         await discord.deleteOverwrite(guildId, channel.id, id, 'Not in the server any more');
       }
     }
     if (reset) {
-      await memberships.reopen(gameId);
-      const result = await this.d.access.sync(game, { repair: true });
+      // Whoever has the role still has it.
+      if (game.accessMode !== 'role') await memberships.reopen(gameId);
+      const hideRoles = this.fromCategory(game, channel);
+      const result = await this.d.access.sync(game, { repair: { hideRoles } });
       this.report(game, result);
       if (result.ok) {
         await cards.note(
@@ -327,6 +582,72 @@ export class Reconciler {
     if (reset || removed.length > 0 || found.length > 0) ctx.changed(guildId);
   }
 
+  /** Roles that see a channel only because it took over the permissions of its category. */
+  private fromCategory(game: GuildGameRow, channel: ChannelInfo): string[] {
+    const { discord } = this.d.ctx.deps;
+    const parent = discord.cachedChannels(game.guildId)?.find((c) => c.id === channel.parentId);
+    const there = new Set(this.d.access.otherRoles(game, parent?.overwrites ?? []));
+    return this.d.access.otherRoles(game, channel.overwrites).filter((id) => there.has(id));
+  }
+
+  /**
+   * Someone deleted a game's role. Everyone who had it gets back in directly, or through
+   * a new role if they are too many. False when it is there after all.
+   */
+  private async roleLost(game: GuildGameRow): Promise<boolean> {
+    const { ctx, budget, roles } = this.d;
+    const { discord, games, memberships, operations } = ctx.deps;
+    const list = await discord.listRoles(game.guildId);
+    if (!list.ok || list.value.some((r) => r.id === game.roleId)) return false;
+    // A change under way finds out by itself.
+    const running = await operations.running(game.guildId);
+    if (running.some((o) => o.guildGameId === game.id)) return true;
+    const { limits } = await ctx.policy();
+    const members = (await memberships.counts(game.guildId)).get(game.id) ?? 0;
+    const kind = members > limits.directMax ? 'promote' : 'demote';
+    await games.update(game.id, {
+      roleId: null,
+      roleBy: 'bot',
+      accessMode: kind === 'promote' ? 'promoting' : 'demoting',
+    });
+    await budget.start(game.guildId, game.id, kind, 'role deleted');
+    await roles.explain(game, 'deleted');
+    return true;
+  }
+
+  /** Reads who is in a game's thread from Discord. Nothing else can be wrong with one. */
+  private async inspectThread(game: GuildGameRow): Promise<void> {
+    const { ctx } = this.d;
+    const { discord, memberships, logger } = ctx.deps;
+    const { guildId } = game;
+    const thread = await discord.getThread(guildId, game.threadId!);
+    if (!thread.ok) {
+      if (thread.failure.kind === 'missing') await this.gone(game);
+      return;
+    }
+    const list = await discord.threadMembers(guildId, game.threadId!);
+    if (!list.ok) return;
+    const inIt = new Set(list.value);
+    const rows = new Map((await memberships.ofGame(game.id)).map((r) => [r.userId, r.state]));
+    const joined = [...rows].filter(([, state]) => state === 'joined').map(([id]) => id);
+    const left = joined.filter((id) => !inIt.has(id));
+    if (!inIt.has(discord.botId) || left.length > Math.max(3, joined.length / 2)) {
+      logger.warn({ guildId, gameId: game.id }, 'the members of a thread look wrong');
+    } else {
+      await memberships.set(guildId, game.id, left, 'left');
+    }
+    const strangers = list.value.filter(
+      (id) => id !== discord.botId && !this.bots.has(id) && (rows.get(id) ?? 'left') === 'left',
+    );
+    if (strangers.length > 0) {
+      const people = ctx.members(guildId, strangers);
+      for (const id of strangers) if (people.get(id)?.bot) this.bots.add(id);
+      const found = strangers.filter((id) => people.get(id)?.bot === false);
+      await memberships.set(guildId, game.id, found, 'joined', 'found');
+    }
+    if (left.length > 0 || strangers.length > 0) ctx.changed(guildId);
+  }
+
   /** A rename or a move by a person stands, and the bot never moves that channel again. */
   private async acceptPlace(game: GuildGameRow, channel: ChannelInfo): Promise<void> {
     const { discord, games, operations } = this.d.ctx.deps;
@@ -339,7 +660,10 @@ export class Reconciler {
       // Deleting a category moves its channels out of it, which nobody chose for this one.
       const parent = await discord.getChannel(game.guildId, game.parentId);
       if (!parent.ok) {
-        if (parent.failure.kind === 'missing') await this.regather(game.guildId, 'deleted');
+        if (parent.failure.kind === 'missing') {
+          const kind = game.state === 'archived' ? 'archive_category' : 'games_category';
+          await this.regather(game.guildId, 'deleted', kind);
+        }
         return;
       }
     }
@@ -347,37 +671,52 @@ export class Reconciler {
       placedBy: 'person',
       channelName: channel.name,
       parentId: channel.parentId,
+      // Whoever takes care of an old archive wants to have it.
+      ...(game.state === 'archived' ? { keepArchive: true } : {}),
     });
   }
 
   /** Records that the bot's channels need putting back into categories. */
-  private async regather(guildId: string, why: string): Promise<void> {
+  private async regather(guildId: string, why: string, area: CategoryKind): Promise<void> {
     const { operations } = this.d.ctx.deps;
     const running = await operations.running(guildId);
-    if (running.some((o) => o.kind === 'split_category')) return;
+    const same = (payload: unknown) =>
+      ((payload as { area?: unknown }).area ?? 'games_category') === area;
+    if (running.some((o) => o.kind === 'split_category' && same(o.payload))) return;
     const now = this.d.ctx.now();
     await operations.add([
       {
         guildId,
         kind: 'split_category',
         step: 'move',
-        idempotencyKey: `regather:${guildId}:${why}:${now.toISOString()}`,
+        payload: { area },
+        idempotencyKey: `regather:${guildId}:${area}:${why}:${now.toISOString()}`,
         createdAt: now,
       },
     ]);
     this.d.engine.wake(guildId);
   }
 
-  /** A person deleted the channel. Asks what they want instead of making a new one. */
+  /**
+   * A person deleted the channel. Asks what they want instead of making a new one. With an
+   * archive there is nothing to ask.
+   */
   async gone(game: GuildGameRow): Promise<void> {
     const { ctx, cards } = this.d;
+    if (game.state !== 'active' && game.state !== 'creating') {
+      const state = stateWithoutArchive(game);
+      await ctx.deps.games.update(game.id, { ...WITHOUT_CHANNEL, state });
+      ctx.changed(game.guildId);
+      return;
+    }
+    const what = game.accessMode === 'thread' ? 'thread' : 'channel';
     await cards.problem({
       guildId: game.guildId,
       subject: subjects.game(game.id),
-      text: `The channel for **${mdName(game.name)}** was deleted. Should I make a new one, or stop tracking the game here?`,
+      text: `The ${what} for **${mdName(game.name)}** was deleted. Should I make a new one, or stop tracking the game here?`,
       choices: 'removed',
     });
-    await ctx.deps.games.update(game.id, { state: 'removed', channelId: null, parentId: null });
+    await ctx.deps.games.update(game.id, { ...WITHOUT_CHANNEL, state: 'removed' });
     ctx.changed(game.guildId);
   }
 
@@ -388,45 +727,102 @@ export class Reconciler {
    * they would still see every channel if they came back.
    */
   memberLeft(guildId: string, userId: string): void {
-    void this.d.ctx.run(guildId, 'someone left the server', () => this.forget(guildId, userId));
+    void this.d.ctx.track(this.forget(guildId, userId));
   }
 
-  private async forget(guildId: string, userId: string): Promise<void> {
+  /**
+   * Takes someone off every channel, a few in each turn.
+   *
+   * @param options.unless ends it, because they are there after all
+   * @param options.again only what an earlier try left
+   */
+  private async forget(
+    guildId: string,
+    userId: string,
+    options: { unless?: () => boolean; again?: boolean } = {},
+  ): Promise<void> {
     const { ctx } = this.d;
-    const { discord, games, memberships } = ctx.deps;
-    const rows = await memberships.ofPerson(guildId, userId);
-    let failed = false;
-    for (const row of rows) {
-      if (row.state === 'left') continue;
-      const game = await games.get(guildId, row.guildGameId);
-      if (!game?.channelId) continue;
-      // Saved first, so that it is finished after a restart.
-      await memberships.set(guildId, game.id, [userId], 'leaving');
-      const result = await discord
-        .deleteOverwrite(guildId, game.channelId, userId, 'Left the server')
-        .catch((err: unknown) => {
-          ctx.deps.logger.warn({ err, guildId }, 'could not remove someone who left');
-          return undefined;
-        });
-      if (!result?.ok && result?.failure.kind !== 'missing') failed = true;
+    /** Whether Discord did it, per game. */
+    const tried = new Map<number, boolean>();
+    let recorded = options.again ?? false;
+    let more = true;
+    while (more) {
+      more =
+        (await ctx.run(guildId, 'someone left the server', async () => {
+          if (options.unless?.()) return false;
+          if (!recorded) await this.recordLeaver(guildId, userId);
+          recorded = true;
+          return this.takeOff(guildId, userId, tried);
+        })) ?? false;
     }
-    if (failed) {
-      ctx.later(MINUTE_MS, () => this.memberLeft(guildId, userId));
-      return;
+    if ([...tried.values()].includes(false)) {
+      ctx.later(MINUTE_MS, () => void ctx.track(this.forget(guildId, userId, { again: true })));
+    }
+  }
+
+  /** Saved first, so that it is finished after a restart. */
+  private async recordLeaver(guildId: string, userId: string): Promise<void> {
+    const { ctx } = this.d;
+    const { games, memberships } = ctx.deps;
+    const rows = await memberships.ofPerson(guildId, userId);
+    for (const row of rows) {
+      const game = await games.get(guildId, row.guildGameId);
+      // Leaving a server takes someone out of its roles and threads.
+      if (row.state !== 'left' && game?.channelId && this.mayHaveEntry(game, userId)) {
+        await memberships.set(guildId, game.id, [userId], 'leaving');
+      }
     }
     await memberships.forgetPerson(guildId, userId);
     if (rows.length > 0) ctx.changed(guildId);
   }
 
+  /** Whether some are left for another turn. They may have come back since the last one. */
+  private async takeOff(
+    guildId: string,
+    userId: string,
+    tried: Map<number, boolean>,
+  ): Promise<boolean> {
+    const { ctx } = this.d;
+    const { discord, games, memberships, logger } = ctx.deps;
+    let writes = 0;
+    for (const row of await memberships.ofPerson(guildId, userId)) {
+      if (row.state !== 'leaving' || tried.has(row.guildGameId)) continue;
+      if (ctx.isEnough(guildId, writes++)) return true;
+      const channelId = (await games.get(guildId, row.guildGameId))?.channelId;
+      const result = channelId
+        ? await discord
+            .deleteOverwrite(guildId, channelId, userId, 'Left the server')
+            .catch((err: unknown) => {
+              logger.warn({ err, guildId }, 'could not remove someone who left');
+              return undefined;
+            })
+        : undefined;
+      const done = !channelId || result?.ok === true || result?.failure.kind === 'missing';
+      tried.set(row.guildGameId, done);
+      if (done) await memberships.forget(row.guildGameId, [userId]);
+    }
+    return false;
+  }
+
+  private mayHaveEntry(game: GuildGameRow, userId: string): boolean {
+    if (game.accessMode !== 'role') return true;
+    const channels = this.d.ctx.deps.discord.cachedChannels(game.guildId);
+    const channel = channels?.find((c) => c.id === game.channelId);
+    return !channel || channel.overwrites.some((o) => o.id === userId);
+  }
+
   /** Asks Discord about everyone with a row, 100 at a time. Costs no REST request. */
   private async findLeavers(guildId: string): Promise<void> {
-    const { lookup, memberships, logger } = this.d.ctx.deps;
+    const { ctx } = this.d;
+    const { games, memberships, logger } = ctx.deps;
+    const byRole = (await games.list(guildId, SETTLED)).some((g) => g.accessMode === 'role');
     const people = [...new Set((await memberships.ofGuild(guildId)).map((m) => m.userId))];
     for (let i = 0; i < people.length; i += LOOKUP_CHUNK) {
       const chunk = people.slice(i, i + LOOKUP_CHUNK);
+      const asked = ctx.now();
       let answer;
       try {
-        answer = await lookup(guildId, chunk);
+        answer = await ctx.lookup(guildId, chunk);
       } catch (err) {
         logger.warn({ err, guildId }, 'could not check who left the server');
         return;
@@ -436,8 +832,12 @@ export class Reconciler {
         logger.error({ guildId, absent: absent.length }, 'too many people seem to have left');
         return;
       }
+      // Someone who lost a game's role while nobody was looking.
+      if (byRole) {
+        for (const [id, member] of answer) if (member) this.rolesEvent(guildId, id, member.roles);
+      }
       for (const id of absent) {
-        await this.d.ctx.run(guildId, 'someone left the server', () => this.forget(guildId, id));
+        await this.forget(guildId, id, { unless: () => ctx.wasHereSince(guildId, id, asked) });
       }
     }
   }
@@ -448,24 +848,16 @@ export class Reconciler {
   private async finishAll(guildId: string): Promise<boolean> {
     const { ctx } = this.d;
     if ((await ctx.policy()).paused) return false;
-    const active = await ctx.deps.games.list(guildId, ['active']);
     let done = true;
-    for (const { id } of active) {
+    for (const id of await ctx.deps.memberships.gamesWithWork(guildId)) {
       let more = true;
       while (more) {
         const result = await ctx.run(guildId, 'finish joins and leaves', async () => {
           const game = await ctx.deps.games.get(guildId, id);
-          if (game?.state !== 'active') return { ok: true, more: false } as const;
-          try {
-            const synced = await this.d.access.sync(game);
-            await this.failed(game, synced);
-            return synced;
-          } catch (err) {
-            // Not this server's fault, so it must not trip its breaker and block members.
-            if (!isOutage(err)) throw err;
-            ctx.deps.logger.warn({ err, guildId, gameId: id }, 'changes wait for Discord');
-            return undefined;
-          }
+          if (!game || !SETTLED.includes(game.state)) return { ok: true, more: false } as const;
+          const synced = await this.d.access.sync(game);
+          await this.failed(game, synced);
+          return synced;
         });
         more = result?.ok === true && result.more;
         if (!result?.ok && result?.failure.kind !== 'limit') done = false;
@@ -476,22 +868,52 @@ export class Reconciler {
 
   private async failed(game: GuildGameRow, result: SyncResult): Promise<void> {
     if (result.ok) return;
-    const { ctx, cards } = this.d;
+    const { cards } = this.d;
     if (result.failure.kind === 'missing') {
       await this.inspect(game.guildId, game.id);
     } else if (result.failure.kind === 'forbidden') {
       // With the permissions there for the server as a whole, this channel denies them.
       if (await this.d.permissions.hold(game.guildId)) return;
-      await cards.problem({
-        guildId: game.guildId,
-        subject: subjects.game(game.id),
-        text: `I may not change who sees <#${game.channelId}>. Give me **Manage Channels** and **Manage Permissions** there, and I carry on by myself.`,
-      });
+      if (await this.roleAbove(game)) return;
+      const place = `<#${placeOf(game)}>`;
+      const text =
+        game.accessMode === 'thread'
+          ? `I may not change who is in ${place}. Give me **Manage Threads** in its channel, and I carry on by myself.`
+          : `I may not change who sees ${place}. Give me **Manage Channels** and **Manage Permissions** there, and I carry on by myself.`;
+      await cards.problem({ guildId: game.guildId, subject: subjects.game(game.id), text });
     } else if (result.failure.kind === 'limit') {
-      const rows = await ctx.deps.memberships.ofGame(game.id);
-      const waiting = rows.filter((m) => m.state === 'joining').map((m) => m.userId);
-      await ctx.deps.memberships.forget(game.id, waiting);
+      // Whoever waits asked for it, or was in the game before. The next pass tries again.
+      await cards.full(game);
     }
+  }
+
+  /**
+   * Someone moved a game's role above the bot's, so the bot can't give it any more. It does
+   * without a role of its own, and asks about one that an admin chose.
+   */
+  private async roleAbove(game: GuildGameRow): Promise<boolean> {
+    const { ctx, budget, cards, roles } = this.d;
+    const { discord, memberships, operations } = ctx.deps;
+    const { guildId, roleId } = game;
+    const role = discord.cachedRoles(guildId)?.find((r) => r.id === roleId);
+    const mine = discord.botRolePosition(guildId);
+    if (!hasRoleAccess(game) || !role || mine === null || role.position < mine) return false;
+    const members = (await memberships.counts(guildId)).get(game.id) ?? 0;
+    const { limits } = await ctx.policy();
+    if (game.roleBy === 'bot' && members + 3 <= limits.directMax) {
+      const running = await operations.running(guildId);
+      if (!running.some((o) => o.guildGameId === game.id)) {
+        await budget.start(guildId, game.id, 'demote', 'role above the bot');
+        await roles.explain(game, 'above');
+      }
+      return true;
+    }
+    await cards.problem({
+      guildId,
+      subject: subjects.game(game.id),
+      text: `<@&${role.id}> is above my own role, so I can not give it to people who play ${nameOf(game)}. Move my role above it under **Server Settings** > **Roles**, and I carry on by myself.`,
+    });
+    return true;
   }
 
   private report(game: GuildGameRow, result: SyncResult): void {

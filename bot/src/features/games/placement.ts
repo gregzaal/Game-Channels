@@ -1,8 +1,10 @@
 import {
   ARCHIVE_CATEGORY_NAME,
-  DISCORD_LIMITS,
   GAMES_CATEGORY_NAME,
+  nextMisplaced,
   orderCategories,
+  OVERWRITE_MEMBER,
+  PERMISSIONS,
   planEmptyCategories,
   planPlacement,
   planPositions,
@@ -10,6 +12,7 @@ import {
   type CategoryStep,
   type GuildGameRow,
   type GuildResourceRow,
+  type Overwrite,
   type PlacedGame,
   type PlacementPlan,
 } from '@game-channels/core';
@@ -48,7 +51,7 @@ const unlessGone = (result: Result<unknown>): Result =>
 export interface PlacedPlan extends PlacementPlan {
   /** The category is full, and nothing may be split now. */
   onHold: boolean;
-  /** The server has no room for the category this needs. */
+  /** It needs another category, and the server is too full for one. */
   noRoom: boolean;
 }
 
@@ -136,7 +139,7 @@ export class Placement {
     return {
       ...plan,
       onHold: hold && categories.length > 0 && plan.steps.length > 0,
-      noRoom: channels.length + plan.newCategories > DISCORD_LIMITS.channels,
+      noRoom: plan.newCategories > 0 && channels.length + plan.newCategories > limits.threadsFrom,
     };
   }
 
@@ -154,6 +157,12 @@ export class Placement {
         return;
       }
     }
+  }
+
+  /** Whether a channel the bot placed isn't in the category its name belongs in. */
+  async isUntidy(guildId: string): Promise<boolean> {
+    const { categories, games } = await this.read(guildId);
+    return nextMisplaced(categories, games) !== null;
   }
 
   async categoryId(guildId: string, ordinal: number): Promise<string | undefined> {
@@ -224,17 +233,30 @@ export class Placement {
         kind: 'category',
         name,
         createdAfter: since,
-        overwrites: [],
+        overwrites: this.mark(),
         taken: new Set(known.map((r) => r.discordId)),
       })?.id;
     }
     if (!id) {
-      const made = await discord.createChannel(guildId, { kind: 'category', name }, this.baseName);
+      const made = await discord.createChannel(
+        guildId,
+        { kind: 'category', name, overwrites: this.mark() },
+        this.baseName,
+      );
       if (!made.ok) return made;
       id = made.value.id;
     }
     await resources.put({ guildId, kind: this.kind, ordinal, discordId: id, name, rangeStart });
     return DONE;
+  }
+
+  /**
+   * An entry for the bot itself, which changes nothing and tells its category from one a
+   * person made under the same name.
+   */
+  private mark(): Overwrite[] {
+    const id = this.ctx.deps.discord.botId;
+    return [{ id, type: OVERWRITE_MEMBER, allow: PERMISSIONS.viewChannel, deny: 0n }];
   }
 
   private async move(guildId: string, gameId: number, toOrdinal: number): Promise<Result> {

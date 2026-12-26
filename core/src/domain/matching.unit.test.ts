@@ -127,12 +127,12 @@ describe('resolveActivity', () => {
       kind: 'game',
       gameId: 1,
       guildGameId: null,
-      learn: [{ kind: 'application_id', gameId: 1, applicationId: '99' }],
+      learn: { gameId: 1, applicationId: '99' },
       newAlias: null,
     });
   });
 
-  it('follows a known id to a renamed game, and learns the name', () => {
+  it('follows a known id to a renamed game, and learns nothing from it', () => {
     expect(
       resolveActivity(
         playing('Factorio: Space Age', '99'),
@@ -142,21 +142,14 @@ describe('resolveActivity', () => {
     ).toMatchObject({
       kind: 'game',
       gameId: 1,
-      learn: [
-        {
-          kind: 'name',
-          gameId: 1,
-          normName: 'factorio space age',
-          name: 'Factorio: Space Age',
-        },
-      ],
+      learn: null,
     });
   });
 
   it('keeps known games apart when they share an id', () => {
     expect(
       resolveActivity(playing(MW3.name, '99'), catalogue(ALL, { 99: COD }), guild()),
-    ).toMatchObject({ kind: 'game', gameId: 3, learn: [] });
+    ).toMatchObject({ kind: 'game', gameId: 3, learn: null });
   });
 
   it('prefers whichever candidate the server already has', () => {
@@ -187,7 +180,7 @@ describe('resolveActivity', () => {
       games: [{ name: 'Factorio Two', normName: 'factorio two', applicationId: null }],
     });
     expect(resolveActivity(playing('Factorio', xbox), catalogue(ALL), guild())).toMatchObject({
-      learn: [],
+      learn: null,
     });
   });
 
@@ -229,7 +222,7 @@ describe('resolveActivity', () => {
         kind: 'game',
         gameId: 5,
         guildGameId: null,
-        learn: [],
+        learn: null,
         newAlias: { gameId: 6, name: 'Battlefield 6 Open Beta' },
       });
       expect(resolveActivity(beta, both, guild([[BF6, 'match', 50]]))).toMatchObject({

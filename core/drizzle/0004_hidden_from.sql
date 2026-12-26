@@ -1,0 +1,1 @@
+ALTER TABLE "guild_games" ADD COLUMN "hidden_from" jsonb;

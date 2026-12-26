@@ -36,11 +36,11 @@ export class Welcome {
 
   /** Everything is read again here, so turning the message off also stops what is waiting. */
   private async send(guildId: string, gameId: number, userIds: string[]): Promise<void> {
-    const { games, memberships, lookup, discord } = this.ctx.deps;
+    const { games, memberships, discord } = this.ctx.deps;
     const { welcome, enabled } = await this.ctx.settings(guildId);
     if (!welcome.enabled || !enabled || (await this.ctx.policy()).paused) return;
     // Outside the queue, because Discord may take seconds to answer.
-    const roles = welcome.roleIds.length > 0 ? await lookup(guildId, userIds) : null;
+    const roles = welcome.roleIds.length > 0 ? await this.ctx.lookup(guildId, userIds) : null;
     await this.ctx.run(guildId, 'welcome', async () => {
       const game = await games.get(guildId, gameId);
       // Its channel is still waiting its turn.

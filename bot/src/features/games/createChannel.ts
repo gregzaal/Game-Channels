@@ -46,8 +46,11 @@ const payloadSchema = z.object({
   /** An earlier operation may have left a channel behind. */
   search: z.boolean().default(false),
   replans: z.number().default(0),
-  /** `/addgame` with a channel that exists. */
+  /** `/addgame` with a channel or role that exists. */
   adoptChannelId: z.string().optional(),
+  adoptRoleId: z.string().optional(),
+  /** No more people fit. Whoever still waits is tried again later. */
+  full: z.boolean().optional(),
   /** Moving to a role, while the channel is still being made. */
   role: roleProgressSchema.optional(),
 });
@@ -163,6 +166,12 @@ export class CreateChannel implements OperationRunner {
   private async prepare(game: GuildGameRow, payload: Payload): Promise<StepResult> {
     const { ctx, placement, cards, threads } = this.d;
     const { guildId } = game;
+    const { adoptRoleId } = payload;
+    if (adoptRoleId && game.roleId !== adoptRoleId) {
+      const change = { roleId: adoptRoleId, roleBy: 'person', accessMode: 'role' } as const;
+      await ctx.deps.games.update(game.id, change);
+      Object.assign(game, change);
+    }
     if (payload.adoptChannelId) return next('adopt', payload);
     if (game.source === 'auto' && !(await ctx.settings(guildId)).enabled) {
       await ctx.deps.games.remove(game.id);
@@ -386,7 +395,7 @@ export class CreateChannel implements OperationRunner {
       if (!made.ok) return this.refused(payload, made.failure);
       channel = made.value;
       if (channel.name !== name) {
-        logger.warn({ guildId, wanted: name, got: channel.name }, 'Discord changed a channel name');
+        logger.info({ guildId, gameId: game.id }, 'Discord changed a channel name');
       }
     }
     await games.update(game.id, {
@@ -451,42 +460,57 @@ export class CreateChannel implements OperationRunner {
     }
   }
 
-  /** Uses a channel that a person made. It becomes private, and whoever is on it stays. */
+  /**
+   * Uses a channel that a person made. It becomes private: people who see it through an entry
+   * of their own are in the game from now on, and other bots and all roles lose View. The rest
+   * of what their entries say stays.
+   */
   private async adopt(game: GuildGameRow, payload: Payload): Promise<StepResult> {
     const { ctx, access } = this.d;
-    const { discord, games, memberships, lookup } = ctx.deps;
+    const { discord, games, memberships } = ctx.deps;
     const { guildId } = game;
     const found = await discord.getChannel(guildId, payload.adoptChannelId!);
     if (!found.ok || found.value.hidden) {
       return { kind: 'failed', reason: found.ok ? 'forbidden' : found.failure.kind };
     }
     const channel = found.value;
-    const accessMode = game.roleId ? 'role' : 'direct';
-    await games.update(game.id, {
+    const onIt = [...access.ownEntries(channel.overwrites)];
+    const people = ctx.members(guildId, onIt);
+    const eligible = await this.eligible(game);
+    const place = {
       channelId: channel.id,
       channelName: channel.name,
       parentId: channel.parentId,
-      accessMode,
+      accessMode: game.roleId ? 'role' : 'direct',
       placedBy: 'person',
-    });
-    const onIt = [...access.ownEntries(channel.overwrites)];
-    const members = onIt.length > 0 ? await lookup(guildId, onIt) : new Map();
+    } as const;
+    const adopted = { ...game, ...place };
+    const hideRoles = access.otherRoles(adopted, channel.overwrites);
+    const bots = onIt.filter((id) => people.get(id)?.bot);
+    // An earlier try may have hidden some already.
+    const before = game.channelId === channel.id ? game.hiddenFrom : null;
+    await games.update(game.id, { ...place, hiddenFrom: before ?? { roles: hideRoles, bots } });
     await memberships.addNew(
       guildId,
       game.id,
-      onIt.filter((id) => members.get(id)?.bot === false),
+      onIt.filter((id) => people.get(id)?.bot === false),
       'found',
     );
-    await memberships.addNew(guildId, game.id, await this.eligible(game), 'auto');
-    const adopted = { ...game, channelId: channel.id, accessMode } as const;
-    const result = await access.sync(adopted, { repair: true });
+    await memberships.addNew(guildId, game.id, eligible, 'auto');
+    const inIt = new Set(
+      (await memberships.ofGame(game.id)).filter((r) => r.state !== 'left').map((r) => r.userId),
+    );
+    const hide = onIt.filter((id) => !inIt.has(id));
+    const result = await access.sync(adopted, { repair: { hide, hideRoles } });
     if (!result.ok) return { kind: 'failed', reason: result.failure.kind };
+    // Whatever is left to hide, before anything else.
+    if (result.more) return next('adopt', payload);
     return next(this.after(adopted), payload);
   }
 
   /** Whoever didn't fit in the create request, and whoever came or went since. */
   private async members(game: GuildGameRow, payload: Payload): Promise<StepResult> {
-    const { ctx, access, cards } = this.d;
+    const { access, cards } = this.d;
     const result = await access.sync(game);
     if (result.ok) return next(result.more ? 'members' : 'activate', payload);
     if (result.failure.kind === 'missing') {
@@ -495,11 +519,8 @@ export class CreateChannel implements OperationRunner {
     }
     if (result.failure.kind === 'limit') {
       // Nobody else fits, and whoever is in it can use it.
-      const rows = await ctx.deps.memberships.ofGame(game.id);
-      const left = rows.filter((r) => r.state === 'joining').map((r) => r.userId);
-      await ctx.deps.memberships.forget(game.id, left);
       await cards.full(game);
-      return next('activate', payload);
+      return next('activate', { ...payload, full: true });
     }
     return this.refused(payload, result.failure);
   }
@@ -511,9 +532,8 @@ export class CreateChannel implements OperationRunner {
   ): Promise<StepResult> {
     const { ctx } = this.d;
     const rows = await ctx.deps.memberships.ofGame(game.id);
-    if (rows.some((r) => r.state === 'joining' || r.state === 'leaving')) {
-      return next('members', payload);
-    }
+    const waits = (r: { state: string }) => r.state === 'joining' || r.state === 'leaving';
+    if (!payload.full && rows.some(waits)) return next('members', payload);
     if (op.kind === 'thread_to_channel') return next('link', { ...payload, tried: false });
     await ctx.deps.games.update(game.id, { state: 'active' });
     return this.announce(game, payload);
@@ -524,6 +544,7 @@ export class CreateChannel implements OperationRunner {
     await cards.solved(game.guildId, subjects.game(game.id));
     await cards.solved(game.guildId, subjects.space);
     ctx.changed(game.guildId);
+    await this.d.budget.afterJoin(game);
     return next('intro', { ...payload, tried: false });
   }
 

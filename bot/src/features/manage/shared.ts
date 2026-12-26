@@ -1,9 +1,8 @@
-import { MessageFlags } from 'discord.js';
 import { UserFacingError, type Handler, type HandlerContext } from '../../interactions/router.js';
 import type { RepliableInteraction } from '../../interactions/responder.js';
 import { message, text, type MessageView } from '../../ui/components.js';
 import { databaseId, OUT_OF_DATE } from '../../ui/modals/shared.js';
-import type { CardPermissions } from './permissions.js';
+import { CARD_RULE, type CardPermissions, type Rule } from './permissions.js';
 import type { ManageService, ManageSettings, SpaceDashboard } from './types.js';
 
 export interface ManageDeps {
@@ -25,23 +24,16 @@ export function idFrom(raw: string | undefined): number {
   return parsed.data;
 }
 
-/** A message only one person sees needs no check: they were allowed to open it. */
-function isPrivate(interaction: RepliableInteraction): boolean {
-  const source =
-    interaction.isMessageComponent() || interaction.isModalSubmit() ? interaction.message : null;
-  return source?.flags.has(MessageFlags.Ephemeral) ?? false;
-}
-
-/** Wraps a handler so that a public card only works for people who may manage games. */
+/** Wraps a handler so that it only works for people the rule allows, checked every time. */
 export function guarded<I extends RepliableInteraction>(
   deps: { permissions: Pick<CardPermissions, 'allows'> },
   handler: Handler<I>,
+  rule: Rule = CARD_RULE,
 ): Handler<I> {
   return {
     ...handler,
     run: async (ctx: HandlerContext<I>) => {
-      const { interaction, guildId } = ctx;
-      if (!isPrivate(interaction) && !(await deps.permissions.allows(interaction, guildId))) {
+      if (!(await deps.permissions.allows(ctx.interaction, ctx.guildId, rule))) {
         throw new UserFacingError("You don't have permission to do that.");
       }
       await handler.run(ctx);
@@ -52,8 +44,9 @@ export function guarded<I extends RepliableInteraction>(
 export function guardAll<I extends RepliableInteraction>(
   deps: { permissions: Pick<CardPermissions, 'allows'> },
   handlers: Record<string, Handler<I>>,
+  rule: Rule = CARD_RULE,
 ): Record<string, Handler<I>> {
   return Object.fromEntries(
-    Object.entries(handlers).map(([name, handler]) => [name, guarded(deps, handler)]),
+    Object.entries(handlers).map(([name, handler]) => [name, guarded(deps, handler, rule)]),
   );
 }

@@ -24,7 +24,7 @@ It only sees games that Discord shows as someone's activity. Members who hide th
 | `/leave` | Leave a game's channel | Everyone |
 | `/setup` | Set up Game Channels, or change how it works | Manage Server |
 | `/welcome-message` | Turn the welcome message on or off, or change it. It is posted in the game's channel and is off by default. | Manage Server |
-| `/managegame` | Edit, merge, archive or delete a game. Not available yet. | Manage Channels |
+| `/managegame` | Edit, merge, archive or delete a game. | Manage Channels |
 | `/addgame` | Add a game by hand. If you pick an existing channel, it asks first, because only the game's players will see it afterwards. | Manage Channels |
 | `/ping` | Check that the bot is responding | Everyone |
 | `/invite` | Add Game Channels to another server | Everyone |

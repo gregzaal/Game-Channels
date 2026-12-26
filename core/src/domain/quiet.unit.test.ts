@@ -37,7 +37,7 @@ describe('snowflakeTime', () => {
 
 describe('planQuiet', () => {
   it('takes a game nobody played or posted in', () => {
-    expect(plan([game()]).actions).toEqual([{ guildGameId: 1, action: 'check_unused' }]);
+    expect(plan([game()]).actions).toMatchObject([{ guildGameId: 1, action: 'check_unused' }]);
   });
 
   it.each([

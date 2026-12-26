@@ -7,7 +7,10 @@ import type { GamesService } from '../games/service.js';
 
 export interface DashboardDeps {
   settings: GuildSettingsReader;
-  games: Pick<GamesService, 'status' | 'games' | 'space'>;
+  games: Pick<GamesService, 'status' | 'games' | 'space'> & {
+    /** Whether an admin chose to do without the channel people pick their games in. */
+    isDirectoryOff(guildId: string): Promise<boolean>;
+  };
   /** Names of what the server decided never gets a channel. */
   ignored: (guildId: string) => Promise<string[]>;
   links: Links;
@@ -29,9 +32,10 @@ export async function setupHome(
   const { state, missingPermissions, creating } = await games.status(guildId);
   if (state === 'new') return setupStartView({ settings, links, missingPermissions }, options);
 
-  const [active, ignored, space] = await Promise.all([
+  const [active, ignored, directoryOff, space] = await Promise.all([
     games.games(guildId),
     deps.ignored(guildId),
+    games.isDirectoryOff(guildId),
     games.space(guildId).catch((err: unknown) => {
       if (!(err instanceof ServerUnavailableError)) throw err;
       throw new UserFacingError('Discord has not sent me this server yet. Try again in a minute.');
@@ -49,6 +53,7 @@ export async function setupHome(
       ignored,
       missingPermissions,
       creating,
+      directoryOff,
       managing,
       ...(open ? { open } : {}),
     },

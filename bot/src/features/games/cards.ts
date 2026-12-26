@@ -61,6 +61,44 @@ export class Cards {
     });
   }
 
+  /**
+   * Posts a card or report, once. Returns whether it is there.
+   *
+   * @param mark something in the message, to find one that was sent just before a crash
+   */
+  async postOnce(card: UpdateRow, view: MessageView, mark: string): Promise<boolean> {
+    if (card.messageId) return true;
+    const { discord, updates } = this.ctx.deps;
+    const { guildId } = card;
+    const { updatesChannelId } = await this.ctx.settings(guildId);
+    if (!updatesChannelId) return false;
+    const payload = card.payload as Record<string, unknown>;
+    let messageId: string | undefined;
+    if (payload['tried'] === updatesChannelId) {
+      const found = await discord.findMessage(guildId, updatesChannelId, mark);
+      if (!found.ok) return false;
+      messageId = found.value?.messageId;
+    } else {
+      await updates.savePayload(card.id, { ...payload, tried: updatesChannelId });
+    }
+    if (!messageId) {
+      const sent = await discord.sendMessage(guildId, updatesChannelId, view);
+      if (!sent.ok) return false;
+      ({ messageId } = sent.value);
+    }
+    await updates.setMessage(card.id, updatesChannelId, messageId);
+    return true;
+  }
+
+  /** Shows a card as it now is. */
+  async redraw(card: UpdateRow, view: MessageView): Promise<void> {
+    const { guildId, channelId, messageId } = card;
+    if (!channelId || !messageId) return;
+    await this.quietly(guildId, () =>
+      this.ctx.deps.discord.editMessage(guildId, channelId, messageId, view),
+    );
+  }
+
   /** The problem is gone. Without one open, does nothing. */
   async solved(guildId: string, subject: string): Promise<void> {
     const card = await this.ctx.deps.updates.findOpen(guildId, 'problem', subject);

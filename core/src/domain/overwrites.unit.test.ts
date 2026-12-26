@@ -71,6 +71,14 @@ describe('planOverwrites', () => {
     expect(desired).toHaveLength(count + 2);
   });
 
+  it("takes View from other roles, and nothing else, and never from the game's own", () => {
+    const current = [...BASE, role('mods', VIEW | 16n), role('all'), role(ROLE)];
+    const change = { showRole: ROLE, hideRoles: ['mods', 'all', ROLE, GUILD] };
+    const { desired } = plan(current, change);
+    expect(byId(desired)).toEqual({ ...byId([...BASE, role(ROLE)]), mods: [16n, 0n] });
+    expect(plan(desired, change).writes).toEqual([]);
+  });
+
   it('starts a channel private, with its players, in one request', () => {
     const { desired, writes } = plan([], { show: ids(20) });
     expect(writes).toEqual([{ kind: 'replace_all', overwrites: desired }]);

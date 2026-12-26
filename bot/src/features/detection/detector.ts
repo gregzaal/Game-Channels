@@ -112,9 +112,10 @@ export class Detector {
   /** Someone's own switch. Off forgets their activity here, in memory and in the database. */
   async setAutoAdd(guildId: string, userId: string, on: boolean): Promise<void> {
     this.forgetInMemory(guildId, userId);
-    // A write under way could otherwise put back what this deletes.
-    await this.writing;
-    await this.deps.prefs.setAutoAdd(guildId, userId, on);
+    // In turn with the writes, or one could put back what this deletes.
+    const saved = this.writing.then(() => this.deps.prefs.setAutoAdd(guildId, userId, on));
+    this.writing = saved.catch(() => undefined);
+    await saved;
     this.deps.optOuts.invalidate(guildId);
     if (!on) return;
     for (const game of this.deps.presence.gamesOf(guildId, userId)) {
@@ -181,6 +182,7 @@ export class Detector {
     if (today === this.day) return;
     this.day = today;
     this.seen.clear();
+    this.deps.sieve.startDay();
     this.newDay = this.everyonePlaying();
   }
 

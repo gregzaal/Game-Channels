@@ -1,10 +1,11 @@
 /**
- * Who may press the buttons on a public card: anyone with Manage Channels, or anyone the
- * server has granted `/setup` in Integrations. Discord applies those grants to commands
- * only, so buttons have to be checked here.
+ * Who may press a button or send a form. Discord applies the Integrations settings to
+ * commands only, so everything else is checked here, on every use. That a message is only
+ * seen by one person says nothing: members have such messages too.
  */
 import { PermissionFlagsBits } from 'discord.js';
 import type { RepliableInteraction } from '../../interactions/responder.js';
+import { UserFacingError } from '../../interactions/router.js';
 
 export interface CommandPermissions {
   /** A command's ID, or the application's for what applies to all of its commands. */
@@ -16,13 +17,32 @@ export interface CommandPermissions {
 export interface PermissionSource {
   applicationId: string;
   /** Undefined until the commands are registered. */
-  setupCommandId(): string | undefined;
+  commandId(name: string): string | undefined;
   /** The server's overrides for this bot's commands, from the Discord actions module. */
   fetch(guildId: string): Promise<CommandPermissions[]>;
 }
 
 /** A missed change event must not keep a removed grant for good. */
 const KEPT_MS = 60 * 60_000;
+
+/** A permission that is enough by itself, or a grant for one of the commands. */
+export interface Rule {
+  base: bigint;
+  commands: readonly string[];
+}
+
+const { ManageChannels, ManageGuild } = PermissionFlagsBits;
+
+/** The public cards. */
+export const CARD_RULE: Rule = { base: ManageChannels, commands: ['setup'] };
+/** The panel of one game. */
+export const PANEL_RULE: Rule = { base: ManageChannels, commands: ['setup', 'managegame'] };
+/** The parts of `/setup`. */
+export const SETUP_RULE: Rule = { base: ManageGuild, commands: ['setup'] };
+/** The parts `/welcome-message` shares with it. */
+export const WELCOME_RULE: Rule = { base: ManageGuild, commands: ['setup', 'welcome-message'] };
+/** The parts `/addgame` shares with it. */
+export const ADD_GAME_RULE: Rule = { base: ManageChannels, commands: ['setup', 'addgame'] };
 
 const ROLE = 1;
 const USER = 2;
@@ -37,13 +57,28 @@ export class CardPermissions {
 
   /** On `applicationCommandPermissionsUpdate`. */
   invalidate(guildId: string): void {
-    this.cache.delete(guildId);
+    // Kept, but old, in case the next look fails.
+    const kept = this.cache.get(guildId);
+    if (kept) kept.at = -Infinity;
   }
 
-  async allows(interaction: RepliableInteraction, guildId: string): Promise<boolean> {
-    if (interaction.memberPermissions?.has(PermissionFlagsBits.ManageChannels)) return true;
+  async allows(
+    interaction: RepliableInteraction,
+    guildId: string,
+    rule: Rule = CARD_RULE,
+  ): Promise<boolean> {
+    if (interaction.memberPermissions?.has(rule.base)) return true;
     const overrides = await this.load(guildId);
-    const command = this.source.setupCommandId();
+    return rule.commands.some((name) => this.granted(interaction, guildId, overrides, name));
+  }
+
+  private granted(
+    interaction: RepliableInteraction,
+    guildId: string,
+    overrides: CommandPermissions[],
+    name: string,
+  ): boolean {
+    const command = this.source.commandId(name);
     // A command's own overrides replace the application's, they don't add to them.
     const entry =
       overrides.find((o) => o.id === command) ??
@@ -67,8 +102,15 @@ export class CardPermissions {
   private async load(guildId: string): Promise<CommandPermissions[]> {
     const kept = this.cache.get(guildId);
     if (kept && this.now() - kept.at < KEPT_MS) return kept.value;
-    const value = await this.source.fetch(guildId);
-    this.cache.set(guildId, { at: this.now(), value });
-    return value;
+    try {
+      const value = await this.source.fetch(guildId);
+      this.cache.set(guildId, { at: this.now(), value });
+      return value;
+    } catch {
+      // An old answer is better than none. With none, this is said to the person and
+      // doesn't count as a failure of the server, or presses could pause it.
+      if (kept) return kept.value;
+      throw new UserFacingError('I could not check your permissions. Try again in a moment.');
+    }
   }
 }

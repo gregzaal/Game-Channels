@@ -59,6 +59,8 @@ export const ids = {
     purge: fixed('setup', 'purge'),
     savePurge: fixed('setup', 'save-purge'),
     space: fixed('setup', 'space'),
+    /** Makes the directory again after an admin did without it. */
+    directory: fixed('setup', 'directory'),
   },
   welcome: { save: fixed('welcome', 'save') },
   /** The 30 day notice before old archives are deleted. The argument is `updates.id`. */

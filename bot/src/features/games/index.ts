@@ -1,4 +1,5 @@
 import {
+  CatalogueRepository,
   compareSortKeys,
   gameSortKey,
   GuildGameRepository,
@@ -14,6 +15,8 @@ import {
   type UpdateRow,
 } from '@game-channels/core';
 import { Events, PermissionsBitField, type Client } from 'discord.js';
+import { z } from 'zod';
+import type { ManageService } from '../manage/types.js';
 import { missingPermissions } from '../../discord/permissions.js';
 import { noteView } from '../../ui/views/updates.js';
 import { mdName, plural } from '../../ui/text.js';
@@ -23,9 +26,20 @@ import { GamesContext, type GamesDeps } from './context.js';
 import { CreateChannel, RegatherChannels } from './createChannel.js';
 import type { Failure } from './discordActions.js';
 import { OperationEngine, type OperationRunner, type StepResult } from './engine.js';
+import {
+  ArchiveChannel,
+  DeleteGame,
+  Lifecycle,
+  MergeGames,
+  RestoreChannel,
+  WITHOUT_CHANNEL,
+} from './lifecycle.js';
+import { Manager } from './manager.js';
 import { PermissionCheck } from './permissions.js';
 import { Placement, ServerUnavailableError } from './placement.js';
 import { Players } from './players.js';
+import { Purge } from './purge.js';
+import { Quiet } from './quiet.js';
 import { Reconciler, type ReconcileReason } from './reconciler.js';
 import type {
   AddGameInput,
@@ -48,6 +62,7 @@ import type {
   Space,
 } from './service.js';
 import { ChangeAccess, RoleBudget, RoleWork } from './roles.js';
+import { Suggestions } from './suggestions.js';
 import { Threads } from './threads.js';
 import { Welcome } from './welcome.js';
 
@@ -72,6 +87,13 @@ export type CreateGamesDeps = Omit<
   onOperation?: (kind: OperationKind, ok: boolean) => void;
 };
 
+export interface GamesOptions {
+  guildIds: () => Iterable<string>;
+  /** Turns names that an admin typed into catalogue games. */
+  catalogue: Pick<CatalogueRepository, 'observe'>;
+  onOperation?: CreateGamesDeps['onOperation'];
+}
+
 /** Builds the feature. Call {@link Games.attach} before login. */
 export function createGames({ db, guildIds, onOperation, ...deps }: CreateGamesDeps): Games {
   return new Games(
@@ -83,8 +105,11 @@ export function createGames({ db, guildIds, onOperation, ...deps }: CreateGamesD
       resources: new GuildResourceRepository(db),
       updates: new UpdateRepository(db),
     },
-    guildIds,
-    onOperation,
+    {
+      guildIds,
+      catalogue: new CatalogueRepository(db),
+      ...(onOperation ? { onOperation } : {}),
+    },
   );
 }
 
@@ -112,7 +137,33 @@ const POWERS = PermissionsBitField.resolve([
   'ViewAuditLog',
 ]);
 
-const PRESENT: GuildGameRow['state'][] = ['active'];
+/**
+ * discord.js emits these only for members and threads in its cache, and the bot keeps neither
+ * there. So they are read as Discord sends them.
+ */
+const rawSchema = z.discriminatedUnion('t', [
+  z.object({
+    t: z.literal('GUILD_MEMBER_UPDATE'),
+    d: z.object({
+      guild_id: z.string(),
+      user: z.object({ id: z.string(), bot: z.boolean().default(false) }),
+      roles: z.array(z.string()),
+    }),
+  }),
+  z.object({
+    t: z.enum(['THREAD_DELETE', 'THREAD_MEMBERS_UPDATE']),
+    d: z.object({ guild_id: z.string(), id: z.string() }),
+  }),
+]);
+
+const RAW_EVENTS = new Set(['GUILD_MEMBER_UPDATE', 'THREAD_DELETE', 'THREAD_MEMBERS_UPDATE']);
+
+/** An archive can still be read, so people can join and leave it as well. */
+const PRESENT: GuildGameRow['state'][] = ['active', 'archived'];
+/** On its way from one state to the next. Joins and leaves are carried out at the end. */
+const MOVING: GuildGameRow['state'][] = ['creating', 'archiving', 'restoring'];
+/** Changes made while someone waits for the answer to their choice. */
+const CHOICES_AT_ONCE = 4;
 
 const problemOf = (failure: Failure): Problem =>
   failure.kind === 'forbidden' ? 'permissions' : 'discord';
@@ -131,7 +182,7 @@ interface SwitchOnRun {
   onProgress?: (progress: Progress) => void;
 }
 
-export class Games implements GamesService {
+export class Games implements GamesService, ManageService {
   private readonly ctx: GamesContext;
   private readonly engine: OperationEngine;
   private readonly access: AccessWriter;
@@ -139,42 +190,83 @@ export class Games implements GamesService {
   private readonly permissions: PermissionCheck;
   private readonly players: Players;
   private readonly reconciler: Reconciler;
+  private readonly budget: RoleBudget;
+  private readonly suggestions: Suggestions;
+  private readonly quiet: Quiet;
+  private readonly purge: Purge;
+  private readonly manager: Manager;
   private readonly runs = new Set<SwitchOnRun>();
   private readonly waitingFor = new Map<number, NonNullable<AddGameInput['onDone']>[]>();
 
-  constructor(
-    deps: GamesDeps,
-    guildIds: () => Iterable<string>,
-    onOperation?: CreateGamesDeps['onOperation'],
-  ) {
+  constructor(deps: GamesDeps, { guildIds, catalogue, onOperation }: GamesOptions) {
     const ctx = new GamesContext(deps);
     this.ctx = ctx;
     this.engine = new OperationEngine(ctx);
     this.access = new AccessWriter(ctx);
     this.cards = new Cards(ctx);
     this.permissions = new PermissionCheck(ctx, this.cards);
+    const { engine, access, cards, permissions } = this;
     const placement = new Placement(ctx);
+    const archives = new Placement(ctx, 'archive_category');
     const welcome = new Welcome(ctx);
-    this.players = new Players(ctx, this.engine, this.access, this.cards, welcome, (guildId) =>
-      this.reconciler.unfinished(guildId),
+    const roles = new RoleWork(ctx, access, cards);
+    const budget = new RoleBudget(ctx, engine, access);
+    const threads = new Threads(ctx, engine);
+    const lifecycle = new Lifecycle(ctx, engine);
+    const players = new Players(
+      ctx,
+      engine,
+      access,
+      cards,
+      welcome,
+      (guildId, failed) =>
+        failed ? this.reconciler.unfinished(guildId) : this.reconciler.finishNow(guildId),
+      lifecycle,
+      budget,
     );
-    const { engine, access, cards, permissions, players } = this;
-    const reconciler = new Reconciler({
+    this.players = players;
+    this.budget = budget;
+    this.suggestions = new Suggestions(ctx, cards, lifecycle, players);
+    players.suggestions = this.suggestions;
+    this.quiet = new Quiet(ctx, engine, cards, lifecycle, players);
+    this.purge = new Purge({ ctx, engine, cards, permissions, archives });
+    this.manager = new Manager({
+      ctx,
+      engine,
+      access,
+      lifecycle,
+      players,
+      catalogue,
+      refOf,
+      checkChannel: (guildId, channelId) => this.checkChannel(guildId, channelId),
+    });
+    const { quiet, purge, suggestions } = this;
+    const daily = 'daily' as const;
+    this.reconciler = new Reconciler({
       ctx,
       engine,
       access,
       players,
       cards,
       permissions,
+      roles,
+      budget,
+      lifecycle,
+      placement,
+      archives,
       guildIds,
+      chores: [
+        { name: 'suggestions', when: 'always', run: (id) => suggestions.postMissing(id) },
+        { name: 'games that return', when: daily, run: (id) => players.lookForReturns(id) },
+        { name: 'quiet report', when: 'always', run: (id) => quiet.resume(id) },
+        { name: 'quiet games', when: daily, run: (id) => quiet.daily(id) },
+        { name: 'old archives', when: daily, run: (id) => purge.daily(id) },
+        { name: 'threads', when: 'always', run: (id) => threads.consider(id) },
+        { name: 'space', when: daily, run: (id) => purge.suggest(id) },
+      ],
     });
-    this.reconciler = reconciler;
 
-    const archives = new Placement(ctx, 'archive_category');
-    const roles = new RoleWork(ctx, access, cards);
-    const budget = new RoleBudget(ctx, engine, access);
-    const threads = new Threads(ctx, engine);
-    const onGone = (game: GuildGameRow): Promise<void> => reconciler.gone(game);
+    const onGone = (game: GuildGameRow): Promise<void> => this.reconciler.gone(game);
     const making = new CreateChannel({
       ctx,
       cards,
@@ -197,6 +289,39 @@ export class Games implements GamesService {
     const changeAccess = new ChangeAccess({ ctx, roles, cards, permissions, onGone });
     engine.register('promote', changeAccess);
     engine.register('demote', changeAccess);
+    const moving = {
+      ctx,
+      cards,
+      permissions,
+      access,
+      placement,
+      archives,
+      roles,
+      threads,
+      players,
+      lifecycle,
+      onGone,
+    };
+    const archive = new ArchiveChannel(moving);
+    engine.register('archive', {
+      run: (op) => (op.step === 'report' ? quiet.report(op) : archive.run(op)),
+      onFailed: (op, reason) => archive.onFailed(op, reason),
+    });
+    engine.register('remove_unused', archive);
+    engine.register('restore', new RestoreChannel(moving));
+    engine.register('delete', new DeleteGame(moving));
+    engine.register('merge', new MergeGames(moving));
+    engine.register('delete_archived', purge);
+    // Each of these may make room for the next.
+    engine.onFinished((op, ok) => {
+      const { guildId, kind } = op;
+      if (ok && ['promote', 'demote', 'archive', 'restore'].includes(kind)) {
+        void ctx.run(guildId, 'roles', () => budget.consider(guildId));
+      }
+      if (['thread_to_channel', 'delete', 'delete_archived', 'remove_unused'].includes(kind)) {
+        void ctx.run(guildId, 'threads', () => threads.consider(guildId));
+      }
+    });
     engine.register('switch_on', this.switchOnRunner());
     engine.onFinished((op, ok) => this.finished(op, ok));
     if (onOperation) engine.onFinished((op, ok) => onOperation(op.kind, ok));
@@ -213,18 +338,33 @@ export class Games implements GamesService {
       onChannel(channel);
     const onRole = (_: unknown, role: { guild: { id: string } }): void =>
       this.permissionsChanged(role.guild.id);
+    const onRoleGone = (role: { id: string; guild: { id: string } }): void =>
+      this.reconciler.channelEvent(role.guild.id, role.id);
     const onMember = (_: unknown, member: { id: string; guild: { id: string } }): void => {
       if (member.id === client.user?.id) this.permissionsChanged(member.guild.id);
+    };
+    const onRaw = (packet: { t?: string | null }): void => {
+      // Nearly everything Discord sends is something else, so that is dropped first.
+      if (!packet.t || !RAW_EVENTS.has(packet.t)) return;
+      const event = rawSchema.safeParse(packet);
+      if (!event.success) return;
+      const { t, d } = event.data;
+      if (t !== 'GUILD_MEMBER_UPDATE') return this.reconciler.channelEvent(d.guild_id, d.id);
+      if (!d.user.bot) this.reconciler.rolesEvent(d.guild_id, d.user.id, d.roles);
     };
     client.on(Events.ChannelUpdate, onUpdate);
     client.on(Events.ChannelDelete, onChannel);
     client.on(Events.GuildRoleUpdate, onRole);
+    client.on(Events.GuildRoleDelete, onRoleGone);
+    client.on(Events.Raw, onRaw);
     client.on(Events.GuildMemberUpdate, onMember);
     this.reconciler.start();
     return () => {
       client.off(Events.ChannelUpdate, onUpdate);
       client.off(Events.ChannelDelete, onChannel);
       client.off(Events.GuildRoleUpdate, onRole);
+      client.off(Events.GuildRoleDelete, onRoleGone);
+      client.off(Events.Raw, onRaw);
       client.off(Events.GuildMemberUpdate, onMember);
       this.stop();
     };
@@ -240,8 +380,13 @@ export class Games implements GamesService {
     this.reconciler.memberLeft(guildId, userId);
   }
 
+  /** Also for a role or a thread. */
   onChannelEvent(guildId: string, channelId: string): void {
     this.reconciler.channelEvent(guildId, channelId);
+  }
+
+  onRolesEvent(guildId: string, userId: string, roles: readonly string[]): void {
+    this.reconciler.rolesEvent(guildId, userId, roles);
   }
 
   reconcile(guildId: string, reason: ReconcileReason): Promise<void> {
@@ -292,12 +437,12 @@ export class Games implements GamesService {
   async join(who: Person, gameId: number): Promise<JoinResult> {
     const { games, memberships } = this.ctx.deps;
     const { guildId, userId } = who;
+    this.ctx.isHere(guildId, userId);
     const game = await games.get(guildId, gameId);
-    if (game?.state === 'creating') {
+    if (game && MOVING.includes(game.state)) {
       await memberships.set(guildId, gameId, [userId], 'joining', 'self');
       return { result: 'soon', name: game.name };
     }
-    // Phase 4: someone may also join an archived game, to read it.
     if (!game || !PRESENT.includes(game.state)) return { result: 'unknown_game' };
 
     const before = await memberships.get(guildId, userId, gameId);
@@ -310,6 +455,7 @@ export class Games implements GamesService {
     const failure = await this.settle(game, userId);
     if (!failure) {
       this.ctx.changed(guildId);
+      await this.budget.afterJoin(game);
       return { result: 'joined', game: refOf(game) };
     }
     if (failure !== 'thrown' && failure.kind === 'limit') {
@@ -330,7 +476,7 @@ export class Games implements GamesService {
     if (!before || before.state === 'left') return { result: 'not_in', game: ref };
     await memberships.set(guildId, gameId, [userId], 'leaving');
     // While the channel is being made, that work takes the person off again.
-    if (game.state === 'creating' || !game.channelId) return { result: 'left', game: ref };
+    if (!PRESENT.includes(game.state) || !placeOf(game)) return { result: 'left', game: ref };
     const failure = await this.settle(game, userId);
     this.ctx.changed(guildId);
     if (!failure) return { result: 'left', game: ref };
@@ -357,23 +503,58 @@ export class Games implements GamesService {
       failure = 'thrown';
     }
     if (failure === 'thrown' || failure.kind !== 'limit') this.reconciler.unfinished(guildId);
-    if (failure !== 'thrown' && failure.kind === 'missing' && game.channelId) {
-      this.reconciler.channelEvent(guildId, game.channelId);
+    if (failure !== 'thrown' && failure.kind === 'missing') {
+      this.reconciler.channelEvent(guildId, placeOf(game) ?? '');
     }
     return failure;
   }
 
+  /**
+   * The first few changes are made now. The rest is saved and follows a few at a time, so that
+   * others don't wait for someone who chose fifty games.
+   */
   async choose(who: Person, choice: { join: number[]; leave: number[] }): Promise<ChooseResult> {
+    const { guildId, userId } = who;
+    const { games, memberships } = this.ctx.deps;
     const result: ChooseResult = { joined: [], left: [], failed: [] };
+    let now = 0;
+    let later = false;
     for (const id of new Set(choice.leave)) {
-      const done = await this.leave(who, id);
-      if (done.result === 'left') result.left.push(done.game);
-      else if (done.result === 'failed') result.failed.push(done.name);
+      if (now++ < CHOICES_AT_ONCE) {
+        const done = await this.leave(who, id);
+        if (done.result === 'left') result.left.push(done.game);
+        else if (done.result === 'failed') result.failed.push(done.name);
+        continue;
+      }
+      const game = await games.get(guildId, id);
+      const row = game && (await memberships.get(guildId, userId, id));
+      if (!game || game.state === 'removed' || !row || row.state === 'left') continue;
+      await memberships.set(guildId, id, [userId], 'leaving');
+      result.left.push({ id, name: game.name });
+      later = true;
     }
+    const { limits } = await this.ctx.policy();
     for (const id of new Set(choice.join)) {
-      const done = await this.join(who, id);
-      if (done.result === 'joined') result.joined.push(done.game);
-      else if (done.result === 'failed' || done.result === 'full') result.failed.push(done.name);
+      if (now++ < CHOICES_AT_ONCE) {
+        const done = await this.join(who, id);
+        if (done.result === 'joined') result.joined.push(done.game);
+        else if (done.result === 'failed' || done.result === 'full') result.failed.push(done.name);
+        continue;
+      }
+      const game = await games.get(guildId, id);
+      if (!game || ![...PRESENT, ...MOVING].includes(game.state)) continue;
+      if ((await memberships.get(guildId, userId, id))?.state === 'joined') continue;
+      if (!hasRoomForMember(this.access.entries(game), 'person', limits)) {
+        result.failed.push(game.name);
+        continue;
+      }
+      await memberships.set(guildId, id, [userId], 'joining', 'self');
+      if (PRESENT.includes(game.state)) result.joined.push(refOf(game));
+      later = true;
+    }
+    if (later) {
+      this.ctx.changed(guildId);
+      this.reconciler.finishNow(guildId);
     }
     return result;
   }
@@ -511,8 +692,23 @@ export class Games implements GamesService {
       const check = await this.checkChannel(guildId, channelId);
       if (check.result !== 'ok') return check;
     }
-    const payload = channelId ? { adoptChannelId: channelId } : {};
-    if (roleId) return { result: 'role_unusable', reason: 'I cannot use existing roles yet.' };
+    const payload = {
+      ...(channelId ? { adoptChannelId: channelId } : {}),
+      ...(roleId ? { adoptRoleId: roleId } : {}),
+    };
+    if (channelId) {
+      // A game nobody manages any more may still have it on record.
+      const old = (await games.list(guildId, ['removed'])).find((g) => g.channelId === channelId);
+      if (old && old.id !== existing?.id) await games.update(old.id, WITHOUT_CHANNEL);
+    }
+    if (existing?.state === 'removed' && existing.archivedAt && !channelId && placeOf(existing)) {
+      // Its archive is still there, and nobody else has touched it.
+      await games.update(existing.id, { state: 'archived' });
+      this.ctx.deps.onMatchesChanged(guildId);
+      await this.manager.restore(guildId, existing.id);
+      onDone?.({ ok: true, game: refOf(existing), members: 0 });
+      return { result: 'started', gameId: existing.id };
+    }
     let game = existing;
     if (!game) {
       const source = channelId ? 'adopted' : 'manual';
@@ -526,10 +722,37 @@ export class Games implements GamesService {
     } else if (game.state !== 'creating') {
       const card = await this.ctx.deps.updates.findOpen(guildId, 'problem', subjects.game(game.id));
       if (card) await this.cards.close(card, 'accepted', null, 'It is getting a channel.');
-      await this.players.restart(game, `added:${this.ctx.now().toISOString()}`, payload);
+      if (channelId) await games.update(game.id, WITHOUT_CHANNEL);
+      const now = channelId ? { ...game, channelId: null } : game;
+      await this.players.restart(now, `added:${this.ctx.now().toISOString()}`, payload);
+      this.ctx.deps.onMatchesChanged(guildId);
+    } else if (channelId || roleId) {
+      if (!(await this.useInstead(game, payload))) {
+        const reason = `I am making a channel for **${mdName(game.name)}** right now. Try again in a minute.`;
+        return { result: 'channel_protected', reason };
+      }
     }
+    await this.suggestions.settled(guildId, catalogueId);
     if (onDone) this.waitingFor.set(game.id, [...(this.waitingFor.get(game.id) ?? []), onDone]);
     return { result: 'started', gameId: game.id };
+  }
+
+  /** Has a game that has no channel yet use an existing channel or role. */
+  private async useInstead(
+    game: GuildGameRow,
+    choice: { adoptChannelId?: string; adoptRoleId?: string },
+  ): Promise<boolean> {
+    const { operations } = this.ctx.deps;
+    const op = (await operations.running(game.guildId)).find(
+      (o) => o.guildGameId === game.id && o.kind === 'create',
+    );
+    if (!op || game.channelId || game.threadId) return false;
+    const payload = op.payload as Record<string, unknown>;
+    // Discord may have made one already, and the answer got lost.
+    if (['channel', 'thread'].includes(op.step) && payload['tried'] === true) return false;
+    await operations.advance(op.id, 'prepare', { ...payload, ...choice });
+    this.engine.wake(game.guildId);
+    return true;
   }
 
   async checkChannel(guildId: string, channelId: string): Promise<ChannelCheck> {
@@ -614,8 +837,12 @@ export class Games implements GamesService {
       await this.cards.close(card, 'accepted', byUserId, text);
       return { result: 'started', name };
     }
-    await games.remove(id, { neverSuggest: true });
-    onMatchesChanged(guildId);
+    if (game.roleId && game.roleBy === 'bot') {
+      await this.manager.startDelete(game);
+    } else {
+      await games.remove(id, { neverSuggest: true });
+      onMatchesChanged(guildId);
+    }
     this.ctx.changed(guildId);
     const text = `I do not track **${mdName(name)}** here any more. Chosen by <@${byUserId}>.\n-# /addgame brings it back.`;
     await this.cards.close(card, 'dismissed', byUserId, text);
@@ -630,14 +857,9 @@ export class Games implements GamesService {
     const { resources } = this.ctx.deps;
     const { guildId } = card;
     if (choice === 'recreate') {
-      for (const kind of ['directory_message', 'directory_channel'] as const) {
-        for (const row of await resources.list(guildId, kind)) {
-          await resources.remove(guildId, kind, row.ordinal);
-        }
-      }
+      await this.forgetDirectory(guildId);
       const text = `**${DIRECTORY}** is being made again. Chosen by <@${byUserId}>.`;
       await this.cards.close(card, 'accepted', byUserId, text);
-      this.ctx.changed(guildId);
       return { result: 'started', name: DIRECTORY };
     }
     for (const row of await resources.list(guildId, 'directory_channel')) {
@@ -646,6 +868,85 @@ export class Games implements GamesService {
     const text = `I do without **${DIRECTORY}** from now on. People can still use /join and /leave. Chosen by <@${byUserId}>.`;
     await this.cards.close(card, 'dismissed', byUserId, text);
     return { result: 'stopped', name: DIRECTORY };
+  }
+
+  // -- Managing one game at a time ------------------------------------------------------------
+
+  listGames(guildId: string) {
+    return this.manager.listGames(guildId);
+  }
+
+  gameDetail(guildId: string, gameId: number) {
+    return this.manager.gameDetail(guildId, gameId);
+  }
+
+  editGame(...input: Parameters<ManageService['editGame']>) {
+    return this.manager.editGame(...input);
+  }
+
+  merge(guildId: string, fromId: number, intoId: number, old: 'archive' | 'delete') {
+    return this.manager.merge(guildId, fromId, intoId, old);
+  }
+
+  archive(guildId: string, gameId: number) {
+    return this.manager.archive(guildId, gameId);
+  }
+
+  restore(guildId: string, gameId: number) {
+    return this.manager.restore(guildId, gameId);
+  }
+
+  ignore(guildId: string, gameId: number) {
+    return this.manager.ignore(guildId, gameId);
+  }
+
+  deleteGame(guildId: string, gameId: number) {
+    return this.manager.deleteGame(guildId, gameId);
+  }
+
+  undoManage(guildId: string, gameId: number) {
+    return this.manager.undoManage(guildId, gameId);
+  }
+
+  suggestion(guildId: string, updateId: number) {
+    return this.suggestions.read(guildId, updateId);
+  }
+
+  resolveSuggestion(...input: Parameters<ManageService['resolveSuggestion']>) {
+    return this.suggestions.resolve(...input);
+  }
+
+  async undoSuggestion(guildId: string, updateId: number) {
+    return { result: await this.suggestions.undo(guildId, updateId) };
+  }
+
+  reportBack(guildId: string, updateId: number, gameIds: number[] | 'all') {
+    return this.quiet.back(guildId, updateId, gameIds);
+  }
+
+  keepArchives(guildId: string, updateId: number, gameIds: number[] | 'all') {
+    return this.purge.keep(guildId, updateId, gameIds);
+  }
+
+  /** Whether an admin chose to do without the channel people pick their games in. */
+  async isDirectoryOff(guildId: string): Promise<boolean> {
+    const [row] = await this.ctx.deps.resources.list(guildId, 'directory_channel');
+    return row?.managed === false;
+  }
+
+  /** Makes the directory again after that. */
+  async bringBackDirectory(guildId: string): Promise<void> {
+    if (await this.isDirectoryOff(guildId)) await this.forgetDirectory(guildId);
+  }
+
+  private async forgetDirectory(guildId: string): Promise<void> {
+    const { resources } = this.ctx.deps;
+    for (const kind of ['directory_message', 'directory_channel'] as const) {
+      for (const row of await resources.list(guildId, kind)) {
+        await resources.remove(guildId, kind, row.ordinal);
+      }
+    }
+    this.ctx.changed(guildId);
   }
 
   /** Tells whoever started it in this process. After a restart nobody is waiting. */
