@@ -150,7 +150,7 @@ export function myGamesView(input: MyGamesInput): MessageView {
     separator(),
     section(
       autoAdd
-        ? '**Automatic adding is on**\n-# You are added to a channel when Discord shows you playing its game. The date you last played it is kept for 7 days.'
+        ? '**Automatic adding is on**\n-# You are added to a channel when Discord shows you playing its game.'
         : '**Automatic adding is off**\n-# What you play is not recorded, and what was recorded is deleted. You can still join channels yourself.',
       button(ids.my.auto(!autoAdd), autoAdd ? 'Turn off' : 'Turn on'),
     ),
