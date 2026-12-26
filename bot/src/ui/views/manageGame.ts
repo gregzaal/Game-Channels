@@ -1,0 +1,107 @@
+import {
+  ACCENT,
+  MUTED,
+  button,
+  container,
+  menu,
+  message,
+  row,
+  section,
+  separator,
+  text,
+  type InContainer,
+  type MessageView,
+  type RenderOptions,
+} from '../components.js';
+import { ids } from '../ids.js';
+import { channel, fitList, mdName, plural, role } from '../text.js';
+
+export interface ManageGameInput {
+  game: {
+    id: number;
+    name: string;
+    /** The game's channel, or its thread. */
+    channelId: string;
+    archived: boolean;
+    thread?: boolean;
+    /** Set while the game has a role. */
+    roleId?: string;
+    members: number;
+    week: number;
+    matchNames: string[];
+  };
+  /** Set when this game looks like a launcher for one that already has a channel. */
+  launcherOf?: { name: string };
+}
+
+export function manageGameView(input: ManageGameInput, options: RenderOptions = {}): MessageView {
+  const { game } = input;
+  const hint = game.archived ? undefined : input.launcherOf;
+  const access = game.roleId
+    ? `through the ${role(game.roleId)} role`
+    : game.thread
+      ? 'added to its private thread'
+      : 'each added directly. It gets a role at 90';
+
+  const children: InContainer[] = [
+    text(
+      `## ${mdName(game.name)}\n${game.archived ? '📦 Archived' : channel(game.channelId)}\n-# ${plural(game.members, 'member')}, ${game.week} played this week`,
+    ),
+  ];
+  if (hint) {
+    children.push(
+      separator(),
+      section(
+        `💡 ${mdName(game.name)} is a launcher for **${mdName(hint.name)}**, which already has a channel.`,
+        button(ids.mg.merge(game.id), 'Merge', 'primary'),
+      ),
+    );
+  }
+  children.push(
+    separator(),
+    section(
+      `**Names I look for**\n${fitList(game.matchNames.map(mdName), 2500)}`,
+      button(ids.mg.edit(game.id), 'Edit'),
+    ),
+    text(`**Who can see it**\n${plural(game.members, 'player')}, ${access}.`),
+    separator(),
+    row(
+      ...(hint ? [] : [button(ids.mg.merge(game.id), 'Merge')]),
+      game.archived
+        ? button(ids.mg.restore(game.id), 'Restore')
+        : button(ids.mg.archive(game.id), 'Archive'),
+      ...menu(
+        [
+          {
+            id: ids.mg.ignore(game.id),
+            label: 'Stop tracking',
+            description: 'Keeps the channel, but I leave it alone',
+          },
+          { id: ids.mg.delete(game.id), label: 'Delete channel', danger: true },
+        ],
+        options,
+      ),
+    ),
+  );
+  return message([container(ACCENT, ...children)]);
+}
+
+/** What replaces the panel once something has been done. */
+export function manageDoneView(input: { text: string; undoGameId?: number }): MessageView {
+  return message([
+    container(
+      MUTED,
+      text(input.text),
+      ...(input.undoGameId === undefined
+        ? []
+        : [row(button(ids.mg.undo(input.undoGameId), 'Undo'))]),
+    ),
+  ]);
+}
+
+export const manageCopy = {
+  merged: (into: string, moved: number, from: string, intoName: string, archived: boolean) =>
+    `Merged into ${channel(into)}. ${plural(moved, 'member')} added there, and ${mdName(from)} now counts as ${mdName(intoName)}.${archived ? '\n-# The old channel is archived with its history.' : ''}`,
+  stopped: (name: string) => `I no longer manage **${mdName(name)}**. Its channel stays as it is.`,
+  deleted: (channelName: string) => `Deleted **#${mdName(channelName)}**.`,
+};

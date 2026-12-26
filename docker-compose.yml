@@ -1,0 +1,44 @@
+# Self-hosting: the bot and its database. Copy `.env.example` to `.env`, fill it in, then
+# run `docker compose up -d`.
+name: game-channels
+
+services:
+  postgres:
+    # Pinned by digest for reproducible builds (tag: postgres:16-alpine).
+    image: postgres:16-alpine@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229
+    environment:
+      POSTGRES_USER: postgres
+      # Only the bot can reach this database. If you publish its port, change the password
+      # here and in DATABASE_URL below.
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: game_channels
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d game_channels']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  bot:
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      # These override `.env`, because compose decides them.
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/game_channels
+      HTTP_PORT: '8080'
+      INSTANCE_ID: selfhost
+      NODE_ENV: production
+    ports:
+      # Health and diagnostics, reachable from this machine only.
+      - '127.0.0.1:8478:8080'
+    # Longer than the default 10 seconds, so that work in progress can finish.
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+volumes:
+  pgdata:

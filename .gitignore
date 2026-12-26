@@ -1,0 +1,12 @@
+node_modules/
+**/dist/
+**/*.tsbuildinfo
+.env
+.env.*
+!.env.example
+docker-compose.override.yml
+coverage/
+*.log
+.scratch*/
+.claude/
+.DS_Store

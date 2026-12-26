@@ -1,0 +1,85 @@
+/**
+ * Every custom ID the views put on a button, select or modal. The router keys handlers by
+ * the middle two parts, `gc:<feature>:<action>`, and passes the rest as `args`. Posted
+ * messages keep these, so never rename one.
+ *
+ * Game IDs are `guild_games.id`, except where a name says otherwise. Card IDs are
+ * `updates.id`.
+ */
+import { customId } from '../interactions/customId.js';
+
+const fixed = (feature: string, action: string) => () => customId(feature, action);
+const byNumber = (feature: string, action: string) => (n: number) => customId(feature, action, n);
+const byState = (feature: string, action: string) => (on: boolean) =>
+  customId(feature, action, on ? 'on' : 'off');
+
+export const ids = {
+  dir: {
+    join: byNumber('dir', 'join'),
+    choose: fixed('dir', 'choose'),
+    mine: fixed('dir', 'mine'),
+    rejoin: byNumber('dir', 'rejoin'),
+    undo: byNumber('dir', 'undo'),
+    /** Modal. The argument is when it was opened, in milliseconds. */
+    saveChoice: byNumber('dir', 'save-choice'),
+  },
+  my: {
+    leave: byNumber('my', 'leave'),
+    rejoin: byNumber('my', 'rejoin'),
+    /** The argument is what pressing it should set. */
+    auto: byState('my', 'auto'),
+  },
+  leave: {
+    ask: byNumber('leave', 'ask'),
+    yes: byNumber('leave', 'yes'),
+    no: fixed('leave', 'no'),
+  },
+  setup: {
+    open: fixed('setup', 'open'),
+    preview: fixed('setup', 'preview'),
+    /** Selects. Values are `games.id` (the catalogue), not `guild_games.id`. */
+    now: fixed('setup', 'now'),
+    common: fixed('setup', 'common'),
+    switchOn: fixed('setup', 'on'),
+    back: fixed('setup', 'back'),
+    rules: fixed('setup', 'rules'),
+    saveRules: fixed('setup', 'save-rules'),
+    members: fixed('setup', 'members'),
+    saveMembers: fixed('setup', 'save-members'),
+    welcome: byState('setup', 'welcome'),
+    customize: fixed('setup', 'customize'),
+    manage: fixed('setup', 'manage'),
+    add: fixed('setup', 'add'),
+    pause: byState('setup', 'pause'),
+    purge: fixed('setup', 'purge'),
+    savePurge: fixed('setup', 'save-purge'),
+    space: fixed('setup', 'space'),
+  },
+  welcome: { save: fixed('welcome', 'save') },
+  sug: {
+    create: byNumber('sug', 'create'),
+    later: byNumber('sug', 'later'),
+    never: byNumber('sug', 'never'),
+    merge: byNumber('sug', 'merge'),
+    saveMerge: byNumber('sug', 'save-merge'),
+    undo: byNumber('sug', 'undo'),
+  },
+  mg: {
+    open: byNumber('mg', 'open'),
+    merge: byNumber('mg', 'merge'),
+    saveMerge: byNumber('mg', 'save-merge'),
+    archive: byNumber('mg', 'archive'),
+    restore: byNumber('mg', 'restore'),
+    ignore: byNumber('mg', 'ignore'),
+    delete: byNumber('mg', 'delete'),
+    saveDelete: byNumber('mg', 'save-delete'),
+    edit: byNumber('mg', 'edit'),
+    saveEdit: byNumber('mg', 'save-edit'),
+    undo: byNumber('mg', 'undo'),
+    saveAdd: fixed('mg', 'save-add'),
+  },
+  quiet: {
+    back: byNumber('quiet', 'back'),
+    undo: byNumber('quiet', 'undo'),
+  },
+};

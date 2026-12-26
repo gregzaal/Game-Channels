@@ -1,0 +1,19 @@
+# A database for development, on 127.0.0.1:5434. Run the bot itself with `pnpm run dev`.
+#   docker compose -f docker-compose.dev.yml up -d
+name: game-channels-dev
+
+services:
+  postgres:
+    # The same image as docker-compose.yml.
+    image: postgres:16-alpine@sha256:16bc17c64a573ef34162af9298258d1aec548232985b33ed7b1eac33ba35c229
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: game_channels
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - '127.0.0.1:5434:5432'
+
+volumes:
+  pgdata:

@@ -1,0 +1,87 @@
+# Game Channels
+
+> **In development. Not ready to use.** This branch is a rewrite, and the features below describe what it is being built to do. The older Python version is on the [`master` branch](https://github.com/gregzaal/Game-Channels/tree/master).
+
+Game Channels is a Discord bot that gives each game its own text channel, visible only to the people who play it.
+
+## What it does
+
+- Creates a channel when enough people in your server play a game. The default is 4 different people within 7 days. You can also have it ask first, or only create channels by hand.
+- Adds people to a game's channel when it sees them playing. Anyone can leave, and stays out until they rejoin.
+- Keeps a `#pick-your-games` channel where members can join games themselves.
+- Lets you see what would be created before you switch it on.
+- Handles Discord's limits for you. It splits full categories alphabetically, archives quiet channels, and uses private threads once a server is nearly out of channels.
+- Never deletes people's messages unless an admin asks it to.
+
+It only sees games that Discord shows as someone's activity. Members who hide their activity can use `/join`.
+
+## Commands
+
+| Command | What it does | For |
+|---|---|---|
+| `/games` | See and change your games | Everyone |
+| `/join` | Join a game's channel | Everyone |
+| `/leave` | Leave a game's channel | Everyone |
+| `/setup` | Set up Game Channels, or change how it works | Admins |
+| `/welcome-message` | Turn the welcome message on or off, or change it. It is posted in the game's channel and is off by default. | Admins |
+| `/managegame` | Edit, merge, archive or delete a game | Admins |
+| `/addgame` | Add a game by hand | Admins |
+| `/ping` | Check that the bot is responding | Everyone |
+| `/invite` | Add Game Channels to another server | Everyone |
+
+You can change who may use a command in your server's Integrations settings.
+
+## What it stores
+
+| Data | How long it is kept |
+|---|---|
+| Who played which game, and the date they were last seen playing it | 7 days. Also deleted when the person turns automatic adding off or leaves the server. |
+| Which games a person has joined or left | While they are in the server |
+| A person's choice to turn automatic adding off | While the bot is in the server, then 30 days |
+| Your server's settings, games and channels | While the bot is in the server, then 30 days, so adding it again restores your setup |
+
+- It never stores or logs statuses, rich presence details, party or server names, usernames or message content.
+- If you limit tracking to certain roles, nothing is stored about anyone else unless they join a game themselves.
+- To check whether a quiet channel was ever used, it reads who wrote the messages, once, and stores nothing.
+- Members with direct access to a channel are listed in that channel's permissions, where admins can see them.
+- Backups leave out the record of who played what.
+
+Turn off automatic adding in `/games` to delete your play record and stop new ones.
+
+## Self-hosting
+
+These steps will work once the rewrite is ready.
+
+You need [Docker](https://docs.docker.com/get-docker/) with Docker Compose.
+
+1. Create an application in the [Discord Developer Portal](https://discord.com/developers/applications).
+2. On the **Bot** page, turn on the **Server Members Intent** and the **Presence Intent**, then copy the token.
+3. Copy `.env.example` to `.env`. Fill in `DISCORD_TOKEN` and `CLIENT_ID`. The application ID is on the **General Information** page.
+4. Add the bot to your server with this link, after replacing `YOUR_CLIENT_ID`:
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=YOUR_CLIENT_ID&scope=bot%20applications.commands&permissions=361045756944
+   ```
+
+5. Start it:
+
+   ```sh
+   docker compose up -d
+   ```
+
+The database is set up automatically on start. Backups are optional and off until you set them up in `.env`.
+
+### Permissions
+
+| Permission | Why |
+|---|---|
+| View Channels, Send Messages, Read Message History | Posting messages and checking whether a channel was ever used |
+| Manage Channels | Creating, moving and archiving channels |
+| Manage Roles | Channel permissions, and roles for large games |
+| Create Private Threads, Send Messages in Threads, Manage Threads | Games past 480 channels |
+
+The bot does not need Administrator.
+
+## Licence
+
+[GNU Affero General Public License v3.0](LICENSE)

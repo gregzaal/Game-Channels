@@ -1,0 +1,307 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BOT_ACCESS,
+  droppedMembers,
+  inspectOverwrites,
+  PERMISSIONS,
+  planOverwrites,
+  READ_ONLY,
+  settableBits,
+  type Overwrite,
+  type OverwriteChange,
+  type OverwriteWrite,
+} from './overwrites.js';
+
+const GUILD = 'guild';
+const BOT = 'bot';
+const ROLE = 'role';
+const VIEW = PERMISSIONS.viewChannel;
+const MENTION_EVERYONE = 1n << 17n;
+const HELD = BOT_ACCESS | READ_ONLY | PERMISSIONS.manageRoles | (1n << 4n);
+
+const member = (id: string, allow = VIEW, deny = 0n): Overwrite => ({ id, type: 1, allow, deny });
+const role = (id: string, allow = VIEW, deny = 0n): Overwrite => ({ id, type: 0, allow, deny });
+const BASE = [member(BOT, BOT_ACCESS), role(GUILD, 0n, VIEW)];
+const ids = (count: number, prefix = 'u'): string[] =>
+  Array.from({ length: count }, (_, i) => `${prefix}${i}`);
+const members = (count: number, prefix = 'u') => ids(count, prefix).map((id) => member(id));
+
+const plan = (current: Overwrite[], change: OverwriteChange, botPermissions = HELD) => {
+  const result = planOverwrites({ guildId: GUILD, botId: BOT, botPermissions, current, change });
+  if (!result.ok) throw new Error(result.reason);
+  return result;
+};
+const apply = (current: readonly Overwrite[], write: OverwriteWrite): Overwrite[] => {
+  if (write.kind === 'replace_all') return write.overwrites;
+  const id = write.kind === 'put' ? write.overwrite.id : write.id;
+  const rest = current.filter((o) => o.id !== id);
+  return write.kind === 'put' ? [...rest, write.overwrite] : rest;
+};
+const byId = (list: readonly Overwrite[]) =>
+  Object.fromEntries(list.map((o) => [o.id, [o.allow, o.deny]]));
+const viewers = (list: readonly Overwrite[]) =>
+  new Set(list.filter((o) => (o.allow & VIEW) !== 0n).map((o) => o.id));
+
+describe('permission bits', () => {
+  it('match Discord', () => {
+    expect(PERMISSIONS).toEqual({
+      administrator: 0x8n,
+      addReactions: 0x40n,
+      viewChannel: 0x400n,
+      sendMessages: 0x800n,
+      readMessageHistory: 0x10000n,
+      manageRoles: 0x10000000n,
+      createPublicThreads: 0x800000000n,
+      createPrivateThreads: 0x1000000000n,
+      sendMessagesInThreads: 0x4000000000n,
+    });
+  });
+
+  it('never include Manage Roles for a bot that is not an administrator', () => {
+    expect(settableBits(HELD) & PERMISSIONS.manageRoles).toBe(0n);
+    expect(settableBits(PERMISSIONS.administrator) & PERMISSIONS.manageRoles).not.toBe(0n);
+  });
+});
+
+describe('planOverwrites', () => {
+  it.each([0, 1, 98])('can create a private channel for %i people in one request', (count) => {
+    const { desired, writes } = plan([], { show: ids(count) });
+    expect(writes).toEqual([{ kind: 'replace_all', overwrites: desired }]);
+    expect(desired).toHaveLength(count + 2);
+  });
+
+  it('starts a channel private, with its players, in one request', () => {
+    const { desired, writes } = plan([], { show: ids(20) });
+    expect(writes).toEqual([{ kind: 'replace_all', overwrites: desired }]);
+    expect(desired).toHaveLength(22);
+    expect(byId(desired)).toMatchObject({
+      [BOT]: [BOT_ACCESS, 0n],
+      [GUILD]: [0n, VIEW],
+      u0: [VIEW, 0n],
+    });
+  });
+
+  it('writes one or two changes one by one, and more as one edit', () => {
+    expect(plan(BASE, { show: ['a'] }).writes).toEqual([{ kind: 'put', overwrite: member('a') }]);
+    expect(plan([...BASE, member('a')], { show: ['b'], hide: ['a'] }).writes).toEqual([
+      { kind: 'put', overwrite: member('b') },
+      { kind: 'delete', id: 'a' },
+    ]);
+    expect(plan(BASE, { show: ['a', 'b', 'c'] }).writes).toMatchObject([{ kind: 'replace_all' }]);
+  });
+
+  it('plans nothing when nothing changes, and nothing the second time', () => {
+    expect(plan([...BASE, member('a')], { show: ['a'], hide: ['z'] }).writes).toEqual([]);
+    const change = { show: ids(5), hide: ['x'], showRole: ROLE, lock: true };
+    expect(plan(plan([member('x')], change).desired, change).writes).toEqual([]);
+  });
+
+  it("keeps other people's entries and every bit but View", () => {
+    const current = [
+      ...BASE,
+      role('mods', VIEW | MENTION_EVERYONE),
+      role('muted', 0n, PERMISSIONS.sendMessages),
+      member('a', VIEW, PERMISSIONS.sendMessages),
+      member('b', 0n, PERMISSIONS.sendMessages),
+    ];
+    const { desired } = plan(current, { hide: ['a'], show: ['b', 'c'] });
+    expect(byId(desired)).toEqual({
+      [BOT]: [BOT_ACCESS, 0n],
+      [GUILD]: [0n, VIEW],
+      mods: [VIEW | MENTION_EVERYONE, 0n],
+      muted: [0n, PERMISSIONS.sendMessages],
+      a: [0n, PERMISSIONS.sendMessages],
+      b: [VIEW, PERMISSIONS.sendMessages],
+      c: [VIEW, 0n],
+    });
+  });
+
+  it('never sends back an entry it is not allowed to write, and so never drops its bits', () => {
+    const current = [...BASE, role('mods', VIEW | PERMISSIONS.manageRoles)];
+    const { writes, desired } = plan(current, { show: ids(5) });
+    expect(writes).toHaveLength(5);
+    expect(writes.every((w) => w.kind === 'put')).toBe(true);
+    expect(byId(desired).mods).toEqual([VIEW | PERMISSIONS.manageRoles, 0n]);
+  });
+
+  it('writes only bits the bot holds', () => {
+    const { desired } = plan([], { show: ['a'], lock: true }, VIEW | PERMISSIONS.sendMessages);
+    expect(byId(desired)).toEqual({
+      [BOT]: [VIEW | PERMISSIONS.sendMessages, 0n],
+      [GUILD]: [0n, VIEW | PERMISSIONS.sendMessages],
+      a: [VIEW, 0n],
+    });
+    expect(
+      planOverwrites({ guildId: GUILD, botId: BOT, botPermissions: 0n, current: [], change: {} }),
+    ).toEqual({ ok: false, reason: 'bot_lacks_view' });
+  });
+
+  it('never hides the channel from the bot', () => {
+    expect(byId(plan(BASE, { hide: [BOT] }).desired)[BOT]).toEqual([BOT_ACCESS, 0n]);
+  });
+
+  describe('past 100 entries', () => {
+    it('grows by single writes, never by an edit that would drop the rest', () => {
+      const current = [...BASE, ...members(110)];
+      const { writes } = plan(current, { show: ids(5, 'new') });
+      expect(writes).toHaveLength(5);
+      expect(writes.every((w) => w.kind === 'put')).toBe(true);
+    });
+
+    it('fills one edit and goes on with single writes', () => {
+      const { writes, desired } = plan([], { show: ids(300) });
+      expect(writes[0]).toMatchObject({ kind: 'replace_all' });
+      expect((writes[0] as { overwrites: Overwrite[] }).overwrites).toHaveLength(100);
+      expect(writes).toHaveLength(1 + 202);
+      expect(desired).toHaveLength(302);
+    });
+
+    it('replaces many entries by a role in one edit when what stays fits', () => {
+      const current = [...BASE, role(ROLE), ...members(800)];
+      const { writes } = plan(current, { hide: ids(800) });
+      expect(writes).toHaveLength(1);
+      expect((writes[0] as { overwrites: Overwrite[] }).overwrites).toHaveLength(3);
+    });
+
+    it('takes a role away only after the last person has an entry', () => {
+      const current = [...BASE, role(ROLE)];
+      const { writes } = plan(current, { show: ids(300), dropRole: ROLE });
+      expect(writes.at(-1)).toEqual({ kind: 'delete', id: ROLE });
+      let state: Overwrite[] = current;
+      for (const write of writes.slice(0, -1)) {
+        state = apply(state, write);
+        expect(viewers(state).has(ROLE)).toBe(true);
+      }
+      expect(viewers(state).size).toBe(302);
+    });
+
+    it('repairs a reset with the bot and the @everyone deny first', () => {
+      const current = members(150, 'left');
+      const { writes } = plan(current, { show: ids(10) });
+      expect(writes.slice(0, 2)).toEqual([
+        { kind: 'put', overwrite: member(BOT, BOT_ACCESS) },
+        { kind: 'put', overwrite: role(GUILD, 0n, VIEW) },
+      ]);
+      const fresh = plan([], { show: ids(300) }).writes[0] as { overwrites: Overwrite[] };
+      expect(fresh.overwrites.slice(0, 2).map((o) => o.id)).toEqual([BOT, GUILD]);
+    });
+
+    it("refuses to pass Discord's own ceiling", () => {
+      const result = planOverwrites({
+        guildId: GUILD,
+        botId: BOT,
+        botPermissions: HELD,
+        current: [...BASE, ...members(990)],
+        change: { show: ids(9, 'new') },
+      });
+      expect(result).toEqual({ ok: false, reason: 'too_many_overwrites', count: 1001 });
+    });
+  });
+
+  it('never leaves out anyone who should see the channel, whatever write it stops after', () => {
+    for (const existing of [0, 40, 97, 98, 150]) {
+      for (const extra of [1, 3, 60, 200]) {
+        for (const leaving of [0, 1, 30]) {
+          const current = [...BASE, role('mods'), role(ROLE), ...members(existing)];
+          const hide = ids(Math.min(leaving, existing));
+          const { writes, desired } = plan(current, {
+            show: ids(extra, 'new'),
+            hide,
+            dropRole: ROLE,
+          });
+          const staying = [...viewers(current)].filter((id) => !hide.includes(id) && id !== ROLE);
+          let state: Overwrite[] = current;
+          for (const write of writes) {
+            if (write.kind === 'replace_all') {
+              expect(write.overwrites.length).toBeLessThanOrEqual(100);
+            }
+            const before = viewers(state);
+            state = apply(state, write);
+            const now = viewers(state);
+            expect(staying.every((id) => now.has(id))).toBe(true);
+            // The role goes only when everyone who relied on it can see the channel.
+            if (before.has(ROLE) && !now.has(ROLE)) {
+              expect(ids(extra, 'new').every((id) => now.has(id))).toBe(true);
+            }
+          }
+          expect(byId(state)).toEqual(byId(desired));
+        }
+      }
+    }
+  });
+
+  describe('read-only', () => {
+    it('denies writing to everyone and puts back what was there', () => {
+      const original = [
+        member(BOT, BOT_ACCESS),
+        role(GUILD, PERMISSIONS.addReactions, VIEW | PERMISSIONS.createPublicThreads),
+        role('mods', PERMISSIONS.sendMessages),
+        member('a'),
+      ];
+      const locked = plan(original, { lock: true }).desired;
+      expect(byId(locked)[GUILD]).toEqual([0n, VIEW | READ_ONLY]);
+      expect(byId(locked).mods).toEqual([PERMISSIONS.sendMessages, 0n]);
+
+      const restored = plan(locked, { unlock: { before: original }, show: ['b'], hide: ['a'] });
+      expect(byId(restored.desired)).toEqual({
+        [BOT]: [BOT_ACCESS, 0n],
+        [GUILD]: [PERMISSIONS.addReactions, VIEW | PERMISSIONS.createPublicThreads],
+        mods: [PERMISSIONS.sendMessages, 0n],
+        b: [VIEW, 0n],
+      });
+    });
+
+    it('opens up fully when nothing was saved', () => {
+      const locked = plan(BASE, { lock: true }).desired;
+      expect(byId(plan(locked, { unlock: { before: null } }).desired)).toEqual(byId(BASE));
+    });
+  });
+});
+
+describe('droppedMembers', () => {
+  it('names the people Discord left out', () => {
+    const sent = [...BASE, member('a'), member('b'), role('gone')];
+    expect(droppedMembers(sent, [...BASE, member('b')])).toEqual(['a']);
+  });
+});
+
+describe('inspectOverwrites', () => {
+  const inspect = (current: Overwrite[], expected: string[], roleId: string | null = null) =>
+    inspectOverwrites({ guildId: GUILD, botId: BOT, current, roleId, expected });
+
+  it('sees nothing wrong', () => {
+    expect(inspect([...BASE, ...members(3)], ids(3))).toEqual({
+      reset: false,
+      removed: [],
+      found: [],
+    });
+  });
+
+  it('takes a few missing people for leaves, also when only their View went', () => {
+    const current = [...BASE, member('u0'), member('u1', 0n, VIEW)];
+    expect(inspect(current, ids(3))).toMatchObject({ reset: false, removed: ['u1', 'u2'] });
+  });
+
+  it('finds people added by hand', () => {
+    expect(inspect([...BASE, member('x'), role('mods')], [])).toMatchObject({ found: ['x'] });
+  });
+
+  it.each([
+    ['everything is gone', [], ids(2)],
+    ['the @everyone deny is gone', [member(BOT, BOT_ACCESS), ...members(2)], ids(2)],
+    ['the bot is gone', [role(GUILD, 0n, VIEW), ...members(2)], ids(2)],
+    ['many people are gone at once', [...BASE, member('u0')], ids(5)],
+  ] as [string, Overwrite[], string[]][])('calls it a reset when %s', (_, current, expected) => {
+    expect(inspect(current, expected)).toMatchObject({ reset: true, removed: [] });
+  });
+
+  it('scales "many" with the channel', () => {
+    expect(inspect([...BASE, ...members(390)], ids(400)).reset).toBe(false);
+    expect(inspect([...BASE, ...members(370)], ids(400)).reset).toBe(true);
+  });
+
+  it('misses the role of a role game', () => {
+    expect(inspect(BASE, [], ROLE).reset).toBe(true);
+    expect(inspect([...BASE, role(ROLE)], [], ROLE).reset).toBe(false);
+  });
+});

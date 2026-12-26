@@ -1,0 +1,231 @@
+import {
+  ACCENT,
+  button,
+  container,
+  linkButton,
+  message,
+  row,
+  section,
+  separator,
+  text,
+  type InContainer,
+  type MessageView,
+} from '../components.js';
+import { ids } from '../ids.js';
+import { MAX_TEXT, channel, fitList, mdName, plural, user } from '../text.js';
+
+export interface GameRef {
+  id: number;
+  name: string;
+  /** The game's channel, or its thread. */
+  channelId: string;
+  thread?: boolean;
+}
+
+export interface JoinedInput {
+  game: GameRef;
+  /** What the press found: a fresh join, an existing one, or an undone one. */
+  result: 'joined' | 'already' | 'left';
+}
+
+export function joinedView({ game, result }: JoinedInput): MessageView {
+  if (result === 'left') {
+    return message([
+      text(`You left **${mdName(game.name)}**. I will not add you again unless you rejoin.`),
+      row(button(ids.dir.rejoin(game.id), 'Rejoin'), button(ids.dir.mine(), 'My games')),
+    ]);
+  }
+  const already = result === 'already';
+  return message([
+    text(
+      already
+        ? `You are already in ${channel(game.channelId)}.`
+        : `You are in. ${channel(game.channelId)} is in your channel list now.`,
+    ),
+    row(
+      button(ids.dir.undo(game.id), already ? 'Leave it' : 'Undo'),
+      button(ids.dir.mine(), 'My games'),
+    ),
+  ]);
+}
+
+export interface ChosenInput {
+  addedChannelIds: string[];
+  leftNames: string[];
+}
+
+export function chosenView({ addedChannelIds, leftNames }: ChosenInput): MessageView {
+  const half = MAX_TEXT / 2 - 150;
+  const lines: string[] = [];
+  if (addedChannelIds.length) {
+    lines.push(`Joined ${fitList(addedChannelIds.map(channel), half)}.`);
+  }
+  if (leftNames.length) {
+    const those = leftNames.length > 1 ? 'those' : 'that';
+    lines.push(
+      `Left ${fitList(leftNames.map(mdName), half)}. I will not add you to ${those} again unless you rejoin.`,
+    );
+  }
+  return message([text(lines.join('\n') || 'Nothing changed.')]);
+}
+
+export interface Membership {
+  id: number;
+  channelId: string;
+  source: 'auto' | 'self';
+  since: Date;
+}
+
+export interface MyGamesInput {
+  /** In the order to show them. */
+  games: Membership[];
+  left: { id: number; name: string }[];
+  autoAdd: boolean;
+  privacyUrl: string;
+  now: Date;
+}
+
+const DAY = 86_400_000;
+
+/** Why the person is in a game, such as "Added 2 weeks ago when you played it". */
+export function howJoined(
+  { source, since }: Pick<Membership, 'source' | 'since'>,
+  now: Date,
+): string {
+  const days = Math.floor(now.getTime() / DAY) - Math.floor(since.getTime() / DAY);
+  const month = since.toLocaleString('en-GB', {
+    month: 'long',
+    timeZone: 'UTC',
+    ...(since.getUTCFullYear() === now.getUTCFullYear() ? {} : { year: 'numeric' }),
+  });
+  const auto = source === 'auto';
+  if (days <= 0) return auto ? 'Added today when you played it' : 'You joined today';
+  if (days < 28) {
+    const ago = days < 7 ? plural(days, 'day') : plural(Math.floor(days / 7), 'week');
+    return auto ? `Added ${ago} ago when you played it` : `You joined ${ago} ago`;
+  }
+  return auto ? `Added in ${month} when you played it` : `You joined in ${month}`;
+}
+
+const MY_GAMES = 6;
+const MY_LEFT = 3;
+
+export function myGamesView(input: MyGamesInput): MessageView {
+  const { games, left, autoAdd } = input;
+  const children: InContainer[] = [text('## Your games')];
+  if (!games.length) children.push(text('You are not in any yet.'));
+  for (const g of games.slice(0, MY_GAMES)) {
+    children.push(
+      section(
+        `${channel(g.channelId)}\n-# ${howJoined(g, input.now)}`,
+        button(ids.my.leave(g.id), 'Leave'),
+      ),
+    );
+  }
+  if (games.length > MY_GAMES) {
+    children.push(
+      text(`-# And ${games.length - MY_GAMES} more. Use Choose games to see them all.`),
+    );
+  }
+  if (left.length) {
+    children.push(separator(), text('### Games you left\nI will not add you to these again.'));
+    for (const g of left.slice(0, MY_LEFT)) {
+      children.push(section(`**${mdName(g.name)}**`, button(ids.my.rejoin(g.id), 'Rejoin')));
+    }
+    if (left.length > MY_LEFT) {
+      children.push(text(`-# And ${left.length - MY_LEFT} more. Use /join to rejoin them.`));
+    }
+  }
+  children.push(
+    separator(),
+    section(
+      autoAdd
+        ? '**Automatic adding is on**\n-# I add you to a channel when Discord shows you playing its game. I keep the date you last played it for 7 days.'
+        : '**Automatic adding is off**\n-# I do not record what you play, and what I had is deleted. You can still join channels yourself.',
+      button(ids.my.auto(!autoAdd), autoAdd ? 'Turn off' : 'Turn on'),
+    ),
+    row(
+      button(ids.dir.choose(), 'Choose games', 'primary'),
+      linkButton('What I store', input.privacyUrl),
+    ),
+  );
+  return message([container(ACCENT, ...children)]);
+}
+
+export interface LeaveAskInput {
+  game: GameRef;
+  directoryChannelId: string;
+}
+
+export function leaveAskView({ game, directoryChannelId }: LeaveAskInput): MessageView {
+  const place = game.thread ? 'thread' : 'channel';
+  return message([
+    text(
+      `Leave **${mdName(game.name)}**? The ${place} disappears from your list and I will not add you again.\n-# You can rejoin any time in ${channel(directoryChannelId)}.`,
+    ),
+    row(button(ids.leave.yes(game.id), 'Leave', 'danger'), button(ids.leave.no(), 'Stay')),
+  ]);
+}
+
+export interface IntroInput {
+  game: Omit<GameRef, 'channelId'>;
+}
+
+/** Posted once, when a game's channel or thread is created. */
+export function introView({ game }: IntroInput): MessageView {
+  const name = mdName(game.name);
+  const place = game.thread ? 'thread' : 'channel';
+  return message([
+    container(
+      ACCENT,
+      text(
+        `## ${name}\nThis ${place} is for people here who play ${name}. Other members do not see it.`,
+      ),
+      row(button(ids.leave.ask(game.id), `Leave ${place}`), button(ids.dir.mine(), 'My games')),
+    ),
+  ]);
+}
+
+/** Most people one welcome message names. */
+export const WELCOME_NAMES = 10;
+
+/** The people being welcomed, as they appear in place of `{user}`. */
+function who(userIds: string[]): string {
+  const named = userIds.slice(0, WELCOME_NAMES).map(user);
+  const others = userIds.length - named.length;
+  if (others) return `${named.join(', ')} and ${plural(others, 'other')}`;
+  const last = named.pop() ?? '';
+  return named.length ? `${named.join(', ')} and ${last}` : last;
+}
+
+/** Fills the welcome text. `{user}` and `{game}` may appear any number of times. */
+export function fillWelcome(template: string, people: string, gameName: string): string {
+  const name = mdName(gameName);
+  const filled = template.replace(/\{(user|game)\}/g, (_, key) => (key === 'user' ? people : name));
+  if (filled.length <= MAX_TEXT) return filled;
+  // Only a text that repeats a placeholder many times gets here. Don't leave half a mention.
+  return `${filled.slice(0, MAX_TEXT - 1).replace(/<[^>]*$|[\uD800-\uDBFF]$/, '')}…`;
+}
+
+export interface WelcomeInput {
+  game: Omit<GameRef, 'channelId'>;
+  /** Everyone this message welcomes, at least one. */
+  userIds: string[];
+  text: string;
+  ping: boolean;
+}
+
+export function welcomeView(input: WelcomeInput): MessageView {
+  const { game, userIds } = input;
+  return message(
+    [
+      text(fillWelcome(input.text, who(userIds), game.name)),
+      row(
+        button(ids.leave.ask(game.id), game.thread ? 'Leave thread' : 'Leave channel'),
+        button(ids.dir.mine(), 'My games'),
+      ),
+    ],
+    userIds.slice(0, WELCOME_NAMES),
+    !input.ping,
+  );
+}
