@@ -19,7 +19,7 @@ export interface MembersInput {
 }
 
 export function membersModal(input: MembersInput): ModalBuilder {
-  return modal(ids.setup.saveMembers(), 'Members', [
+  return modal(ids.setup.saveMembers(), 'How people join channels', [
     label(
       'Add players automatically',
       new CheckboxBuilder().setCustomId('add').setDefault(input.autoJoin),

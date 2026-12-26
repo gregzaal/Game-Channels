@@ -48,6 +48,8 @@ export const ids = {
     saveRules: fixed('setup', 'save-rules'),
     members: fixed('setup', 'members'),
     saveMembers: fixed('setup', 'save-members'),
+    quiet: fixed('setup', 'quiet'),
+    saveQuiet: fixed('setup', 'save-quiet'),
     welcome: byState('setup', 'welcome'),
     customize: fixed('setup', 'customize'),
     intro: fixed('setup', 'intro'),

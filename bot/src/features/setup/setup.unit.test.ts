@@ -154,7 +154,7 @@ describe('/setup', () => {
     const rules = { mode: { value: 'auto' }, updates: { values: ['100000000000000009'] } };
     const save = (need: string) =>
       t.run('modal', ids.setup.saveRules(), {
-        fields: { ...rules, need: { values: [need] }, quiet: { values: ['60'] } },
+        fields: { ...rules, need: { values: [need] } },
       });
     await save('3');
     expect(t.stored().threshold).toBe(3);
@@ -167,6 +167,24 @@ describe('/setup', () => {
     await save('4');
     await t.run('button', ids.setup.preview());
     expect(t.ticked().sort()).toEqual([2, 90]);
+  });
+
+  it('saves when quiet channels are archived, and the other rules leave that alone', async () => {
+    const t = setup();
+    await t.run('command', 'setup');
+    const fields = { quiet: { values: ['30'] } };
+    const saved = await t.run('modal', ids.setup.saveQuiet(), { fields });
+    expect(saved.said()).toContain('after 30 quiet days');
+    await t.run('modal', ids.setup.saveRules(), {
+      fields: {
+        mode: { value: 'ask' },
+        need: { values: ['3'] },
+        updates: { values: ['100000000000000009'] },
+      },
+    });
+    expect(t.stored()).toMatchObject({ quietDays: 30, threshold: 3, createMode: 'ask' });
+    await t.run('modal', ids.setup.saveQuiet(), { fields: { quiet: { values: ['never'] } } });
+    expect(t.stored()).toMatchObject({ quietDays: null, threshold: 3 });
   });
 
   it('saves the members and welcome forms, and shows the result', async () => {
@@ -218,6 +236,7 @@ describe('/setup', () => {
     for (const id of [
       ids.setup.rules(),
       ids.setup.members(),
+      ids.setup.quiet(),
       ids.setup.intro(),
       ids.setup.customize(),
     ]) {

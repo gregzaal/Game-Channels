@@ -65,7 +65,7 @@ function settingsLines(s: SetupSettings): InContainer[] {
     ? `Only people with ${roleList(s.trackRoleIds)} are tracked, and added`
     : 'Added';
   const members = s.autoJoin
-    ? `${tracked} when Discord shows them playing. Anyone can leave, and leaving sticks.`
+    ? `${tracked} when Discord shows them playing.`
     : 'People join by themselves. Nobody is added automatically.';
   const quiet =
     s.quietDays === null
@@ -73,8 +73,8 @@ function settingsLines(s: SetupSettings): InContainer[] {
       : `Archived by themselves after ${s.quietDays} quiet days, and brought back when people play again.`;
   return [
     section(`**New channels**\n${rulesText(s)}`, button(ids.setup.rules(), 'Change')),
-    section(`**Members**\n${members}`, button(ids.setup.members(), 'Change')),
-    text(`**Quiet channels**\n${quiet}`),
+    section(`**How people join channels**\n${members}`, button(ids.setup.members(), 'Change')),
+    section(`**Quiet channels**\n${quiet}`, button(ids.setup.quiet(), 'Change')),
     section(
       `**Channel message**\nPosted at the top of each channel. ${s.introText === null ? 'The standard text.' : 'Your own text.'}`,
       button(ids.setup.intro(), 'Change'),

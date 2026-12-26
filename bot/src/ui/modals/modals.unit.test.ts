@@ -16,6 +16,7 @@ import { editGameModal, parseEditGame } from './editGame.js';
 import { membersModal, parseMembers } from './members.js';
 import { mergeModal, parseMerge } from './merge.js';
 import { oldArchivesModal, parseOldArchives } from './oldArchives.js';
+import { parseQuiet, quietModal } from './quiet.js';
 import { parseRules, rulesModal } from './rules.js';
 import { parseWelcome, welcomeModal } from './welcome.js';
 
@@ -48,15 +49,12 @@ describe('game picker', () => {
 
 describe('forms', () => {
   it('rules round trip, including an unusual threshold', () => {
-    checkModal(
-      rulesModal({ createMode: 'ask', threshold: 7, updatesChannelId: null, quietDays: null }),
-    );
+    checkModal(rulesModal({ createMode: 'ask', threshold: 7, updatesChannelId: null }));
     checkModal(
       rulesModal({
         createMode: 'auto',
         threshold: 4,
         updatesChannelId: snowflake(1),
-        quietDays: 90,
       }),
     );
     expect(
@@ -65,7 +63,6 @@ describe('forms', () => {
           mode: { value: 'manual' },
           need: { values: ['7'] },
           updates: { values: [snowflake(1)] },
-          quiet: { values: ['never'] },
         }),
       ),
     ).toEqual({
@@ -74,10 +71,20 @@ describe('forms', () => {
         createMode: 'manual',
         threshold: 7,
         updatesChannelId: snowflake(1),
-        quietDays: null,
       },
     });
     expect(parseRules(fields({})).ok).toBe(false);
+  });
+
+  it('quiet channels round trip', () => {
+    for (const quietDays of [null, 30, 60, 90]) {
+      checkModal(quietModal({ quietDays }));
+      const quiet = { values: [String(quietDays ?? 'never')] };
+      expect(parseQuiet(fields({ quiet }))).toEqual({ ok: true, value: { quietDays } });
+    }
+    // Neither of these may read as "never".
+    expect(parseQuiet(fields({})).ok).toBe(false);
+    expect(parseQuiet(fields({ quiet: { values: ['7'] } })).ok).toBe(false);
   });
 
   it('members round trip, and a missing role field is refused', () => {
