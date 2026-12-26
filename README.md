@@ -103,7 +103,7 @@ The importer brings over the games, channels and people of the old bot, from its
    ```
 
 3. Stop the old bot for good. Two bots with one token would share the events between them.
-4. Run the same command again with `--apply` at the end, then start the new bot with `docker compose up -d`.
+4. Run the same command again with `--apply` at the end, then start the new bot with `docker compose up -d`. Add `--hold` as well to look around first: the bot then deletes no roles and archives nothing until you end the hold. The report says how.
 5. Within a day the bot gives itself access to every channel. Run the command from step 2 again. Once it says that Administrator can be taken away, do that.
 
 Each server is imported once. Running it again changes nothing.

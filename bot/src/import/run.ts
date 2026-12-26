@@ -33,6 +33,8 @@ export interface ImportOptions {
   leaveOutUnseen: boolean;
   /** Otherwise nothing is written anywhere. */
   apply: boolean;
+  /** Puts the bot on hold together with the first server that is imported. */
+  hold?: boolean;
   /** As the bot does it on a start: whether a release's list of games wins over the database's. */
   overwriteSeed: boolean;
   /** Whose hold flag counts. */
@@ -76,16 +78,18 @@ export async function runImport(options: ImportOptions): Promise<boolean> {
 }
 
 async function importServer(
-  { db, reader, apply, print, leaveOutUnseen, fleet, now = () => new Date() }: ImportOptions,
+  options: ImportOptions,
   seed: CatalogueSeed,
   botId: string,
   guildId: string,
   path: string,
 ): Promise<boolean> {
+  const { db, reader, apply, print, leaveOutUnseen, fleet, now = () => new Date() } = options;
   if (!/^\d{17,20}$/.test(guildId)) throw new Error("The file's name is not a server ID.");
   const old = parseOldServer(guildId, await readFile(path, 'utf8'));
   const imports = new ServerImportRepository(db);
-  const { state, stored, hold } = await readStored(db, imports, guildId, fleet);
+  const { state, stored, ...flags } = await readStored(db, imports, guildId, fleet);
+  const hold = flags.hold || options.hold === true;
 
   const since = state.importedAt === null ? null : await importedChannels(db, guildId);
   const wanted = [
@@ -117,6 +121,10 @@ async function importServer(
   if (plan.found.unseen.length > 0 && !leaveOutUnseen) {
     print(serverReport(old, server.name, plan, apply ? 'refused' : 'would_refuse', hold));
     return false;
+  }
+  if (apply && hold) {
+    // First, so that the bot can never start with an imported server and without the hold.
+    await new RuntimeFlagsRepository(db, fleet).set(RUNTIME_FLAGS.HOLD, true, { actor: 'import' });
   }
   if (apply && !(await imports.apply(await withIds(db, plan.server), now()))) {
     throw new Error('Something else changed this server meanwhile. Run it again.');

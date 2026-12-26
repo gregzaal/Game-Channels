@@ -119,8 +119,8 @@ export function serverReport(
         : 'There is no updates channel. Choose one in /setup to see reports and problems',
       'Nothing is posted in the channels that exist. Only new channels get a message at the top',
       hold
-        ? 'The hold is on. Until it is over, the bot only lets people in and out and makes channels for new games'
-        : 'The hold is off, so the bot begins to delete roles and archive quiet channels as soon as it runs. To check everything first, set the flag lifecycle.hold before the start',
+        ? 'The hold is on. Until it is over, the bot only lets people in and out and makes channels for new games. To end it, set lifecycle.hold to false in the table runtime_flags and restart the bot'
+        : 'The hold is off, so the bot begins to delete roles and archive quiet channels as soon as it runs. To check everything first, add --hold',
     ]),
   );
 

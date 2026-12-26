@@ -190,6 +190,20 @@ describe('importing', () => {
     expect(t.requests.filter((r) => !r.startsWith('GET '))).toEqual([]);
   });
 
+  it('puts the bot on hold when asked, and only with a server that it imports', async () => {
+    const held = () => flags().getBool(RUNTIME_FLAGS.HOLD);
+    await flags().set(RUNTIME_FLAGS.HOLD, false);
+    await oldServer((old, app) => old.add({ name: 'Rust', people: app.people(2) }));
+    const dry = await importNow(t!, { hold: true });
+    expect(dry.report).toContain('The hold is on');
+    expect(await held()).toBe(false);
+    expect((await importNow(t!, { hold: true, apply: true })).ok).toBe(true);
+    expect(await held()).toBe(true);
+    await flags().set(RUNTIME_FLAGS.HOLD, false);
+    await importNow(t!, { hold: true, apply: true });
+    expect(await held()).toBe(false);
+  });
+
   /** A server that the new bot never saw. */
   async function oldServer(setUp: (old: OldServer, app: WiredApp) => void): Promise<OldServer> {
     let old!: OldServer;
