@@ -591,7 +591,8 @@ export class CreateChannel implements OperationRunner {
     const place = placeOf(game);
     if (!place) return { kind: 'done' };
     const after = op.kind === 'create' ? 'ready' : 'sort';
-    if (payload.tried) {
+    // A channel that was kept may have one, such as when a game is tracked again.
+    if (payload.tried || game.introMessageId) {
       const found = await discord.findIntroduction(guildId, place, game.id);
       if (found.ok && found.value) {
         // The settings may have changed since, so the next pass compares it.

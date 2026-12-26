@@ -1,4 +1,5 @@
 import { RUNTIME_FLAGS } from '@game-channels/core';
+import { RateLimitError } from 'discord.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { crashWorlds, everywhere, goOn, GUILD, LONG, type World } from './testUtils.js';
 
@@ -16,7 +17,7 @@ async function reword(world: World, introText: string | null): Promise<void> {
 }
 
 describe('the message at the top of every channel', () => {
-  const { withPlayers } = crashWorlds();
+  const { create, withPlayers } = crashWorlds();
   let world: World;
   afterEach(() => world?.games.stop());
 
@@ -57,11 +58,11 @@ describe('the message at the top of every channel', () => {
     const before = edits(world);
     await world.plays([world.person(9)]);
     await world.plays([world.person(10)]);
-    await world.advance(2 * MINUTE);
+    await world.advance(16 * MINUTE);
     expect(bodies(world, 'factorio')[0]).toContain('There are `6` players here.');
     expect(edits(world)).toBe(before + 1);
     await world.act((g) => g.leave({ guildId: GUILD, userId: world.person(9) }, 1));
-    await world.advance(2 * MINUTE);
+    await world.advance(16 * MINUTE);
     expect(bodies(world, 'factorio')[0]).toContain('There are `5` players here.');
     expect(edits(world)).toBe(before + 2);
     expect(bodies(world, 'rust')[0]).toContain('There are `4` players here.');
@@ -72,7 +73,7 @@ describe('the message at the top of every channel', () => {
     await reword(world, 'Only {game}');
     const before = edits(world);
     await world.plays([world.person(9)]);
-    await world.advance(2 * MINUTE);
+    await world.advance(16 * MINUTE);
     expect(edits(world)).toBe(before);
   });
 
@@ -149,6 +150,110 @@ describe('the message at the top of every channel', () => {
     expect(done()).toHaveLength(2);
     await world.advance(11 * MINUTE);
     expect(done()).toHaveLength(3);
+  });
+
+  const LIMITED = new RateLimitError({
+    timeToReset: 600_000,
+    limit: 5,
+    method: 'PATCH',
+    hash: '',
+    url: '',
+    route: '',
+    majorParameter: '',
+    global: false,
+    retryAfter: 600_000,
+    sublimitTimeout: 0,
+    scope: 'user',
+  });
+  /** Edits in the first channels end like this. */
+  const failing = (n: number, how: () => ReturnType<World['discord']['editMessage']>) => {
+    const channels = NAMES.slice(0, n).map((name) => world.channel(name).id);
+    const real = world.discord.editMessage.bind(world.discord);
+    const tried = { count: 0, stop: () => void (world.discord.editMessage = real) };
+    world.discord.editMessage = (guildId, channelId, ...rest) => {
+      if (!channels.includes(channelId)) return real(guildId, channelId, ...rest);
+      tried.count += 1;
+      return how();
+    };
+    return tried;
+  };
+
+  it('updates the other channels while some were edited too often', async () => {
+    const all = [...NAMES, 'terraria'];
+    world = await create({ games: ['Factorio', 'Rust', 'Celeste', 'Terraria'] });
+    for (const [i] of all.entries()) {
+      await world.plays(world.people(4, 1 + 20 * i), i + 1);
+      await world.games.settled();
+    }
+    await world.advance(MINUTE);
+    const tried = failing(3, () => Promise.reject(LIMITED));
+    await reword(world, 'Only {game}');
+    expect(tried.count).toBe(3);
+    expect(bodies(world, 'terraria')[0]).toContain('Only');
+    tried.stop();
+    await world.advance(11 * MINUTE);
+    for (const name of all) expect(bodies(world, name)[0]).toContain('Only');
+  });
+
+  it('does not repeat a refused edit whenever someone joins, only after a change by an admin', async () => {
+    world = await withPlayers([4]);
+    const tried = failing(1, () =>
+      Promise.resolve({ ok: false as const, failure: { kind: 'forbidden' as const } }),
+    );
+    for (let i = 0; i < 5; i++) {
+      await world.plays([world.person(20 + i)]);
+      await world.advance(16 * MINUTE);
+    }
+    expect(tried.count).toBe(1);
+    await reword(world, 'Only {game}');
+    expect(tried.count).toBe(2);
+    tried.stop();
+    await world.advance(25 * 60 * MINUTE);
+    await world.daily();
+    expect(bodies(world, 'factorio')[0]).toContain('Only');
+  });
+
+  it('looks for a deleted message once, not whenever someone joins', async () => {
+    world = await withPlayers([4]);
+    world.channel('factorio').messages.length = 0;
+    for (let i = 0; i < 4; i++) {
+      await world.plays([world.person(20 + i)]);
+      await world.advance(16 * MINUTE);
+    }
+    expect(world.discord.calls('findIntroduction').length).toBeLessThanOrEqual(1);
+    expect(bodies(world, 'factorio')).toEqual([]);
+  });
+
+  it('is not posted twice when a game is tracked again', async () => {
+    world = await withPlayers([4]);
+    await world.act((g) => g.ignore(GUILD, 1));
+    await world.act((g) => g.addGame({ guildId: GUILD, catalogueId: 1, name: 'Factorio' }));
+    await world.advance(16 * MINUTE);
+    expect(bodies(world, 'factorio')).toHaveLength(1);
+  });
+
+  it('stops in the middle when changes to channels are held', async () => {
+    world = await withPlayers([4, 4, 4]);
+    const real = world.discord.editMessage.bind(world.discord);
+    const now = world.now.bind(world);
+    let edited = 0;
+    world.discord.editMessage = async (...args) => {
+      edited += 1;
+      world.flags = { [RUNTIME_FLAGS.HOLD]: true };
+      world.now = () => new Date(now().getTime() + MINUTE);
+      return real(...args);
+    };
+    await reword(world, 'Only {game}');
+    expect(edited).toBe(1);
+  });
+
+  it('tells the directory when an admin changes how people are added', async () => {
+    world = await withPlayers([4]);
+    let told = 0;
+    world.games.onChanged(() => (told += 1));
+    await world.settings.change(GUILD, { autoJoin: false });
+    world.games.updateIntroductions(GUILD);
+    expect(told).toBe(1);
   });
 
   it('waits while changes to channels are held, and catches up afterwards', async () => {

@@ -123,7 +123,7 @@ export function createGames({ db, guildIds, onOperation, ...deps }: CreateGamesD
 const DIRECTORY = '#pick-your-games';
 
 /** Someone who only plays a game must never get one of these. */
-const POWERS = PermissionsBitField.resolve([
+export const POWERS = PermissionsBitField.resolve([
   'Administrator',
   'ManageGuild',
   'ManageRoles',
@@ -968,6 +968,8 @@ export class Games implements GamesService, ManageService {
 
   updateIntroductions(guildId: string): void {
     void this.ctx.track(this.introductions.update(guildId));
+    // The directory says as well how people are added.
+    this.ctx.changed(guildId);
   }
 
   async resolveRemoved(input: {

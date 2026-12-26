@@ -306,6 +306,7 @@ describe('ways into a game', () => {
       await world.games.settled();
       expect(said()).not.toContain('New Rust');
       expect(thread().archived).toBe(true);
+      expect(world.discord.calls('getThread')).toEqual([]);
       thread().archived = false;
       await world.daily();
       expect(said()).toContain('New Rust');
