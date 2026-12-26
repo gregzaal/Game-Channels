@@ -40,6 +40,8 @@ import { readCommandIds, registerCommands } from './interactions/registerCommand
 import { InteractionRouter } from './interactions/router.js';
 import { RuntimeCreationGate } from './runtime/creationGate.js';
 import type { GuildDispatcher } from './runtime/dispatcher.js';
+import { NotServingError } from './runtime/leaseGuard.js';
+import type { ShardHolder } from './runtime/shardLeaseManager.js';
 
 export interface AppDeps {
   client: Client;
@@ -60,11 +62,9 @@ export interface AppDeps {
     privacyUrl: string;
   };
   gatewayPingMs: () => number;
-  /** Whether this instance still holds its shards, and whether those are all of them. */
-  leasesProven: () => boolean;
-  holdsEveryShard: () => boolean;
-  /** One instance registers the commands, or an old one restarting mid-deploy could undo it. */
-  registersCommands: () => boolean;
+  shards: ShardHolder;
+  /** `RequestBudget.room`. */
+  room?: (guildId: string) => Promise<() => void>;
   count: (metric: MetricName, key?: string, by?: number) => void;
   peak: (metric: MetricName, value: number) => void;
   report: (kind: string, message: string, context: Record<string, unknown>) => void;
@@ -84,11 +84,28 @@ export interface AppDeps {
  */
 export async function createApp(deps: AppDeps) {
   const { client, db, dispatcher, settingsCache, notifier, flags, config, count, logger } = deps;
+  const { shards } = deps;
   const clock = {
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.schedule ? { schedule: deps.schedule } : {}),
   };
   const settingsRepo = new SettingsRepository(db, (guildId) => settingsCache.evict(guildId));
+
+  /** A turn of background work, once there is room for its requests. */
+  const dispatch = async <T>(guildId: string, name: string, task: () => Promise<T>): Promise<T> => {
+    const done = await deps.room?.(guildId);
+    try {
+      const turn = await dispatcher.dispatch(guildId, name, async () =>
+        // The turn may have waited long enough for the shard to change hands.
+        shards.mayChange() ? { value: await task() } : null,
+      );
+      // Not thrown in the queue, which would report it as a failure of the server.
+      if (!turn) throw new NotServingError();
+      return turn.value;
+    } finally {
+      done?.();
+    }
+  };
 
   // ---- What Discord says ------------------------------------------------------------------
 
@@ -119,6 +136,7 @@ export async function createApp(deps: AppDeps) {
       guild.shard.send(payload);
     },
     loadTrackedRoles: (guildId) => settingsRepo.trackedRoles(guildId),
+    serves: (guildId) => shards.servesGuild(guildId),
     onLookup: (people) => count(METRICS.MEMBERS_LOOKED_UP, '', people),
     ...(deps.lookupBatchMs === undefined ? {} : { batchMs: deps.lookupBatchMs }),
   });
@@ -141,6 +159,7 @@ export async function createApp(deps: AppDeps) {
       return roles?.size ? new Set(roles.keys()) : null;
     },
     logger: logger.child({ component: 'detection' }),
+    mayChange: () => shards.mayChange(),
     onWritten: (rows, ms) => {
       count(METRICS.ACTIVITY_WRITES, '', rows);
       deps.peak(METRICS.ACTIVITY_FLUSH_PEAK_MS, ms);
@@ -167,8 +186,9 @@ export async function createApp(deps: AppDeps) {
     flags,
     discord,
     lookup: (guildId, userIds) => members.lookup(guildId, userIds),
-    gate: new RuntimeCreationGate({ flags, logger, leasesProven: deps.leasesProven }),
-    dispatcher,
+    gate: new RuntimeCreationGate({ flags, logger, leasesProven: () => shards.leasesProven() }),
+    dispatcher: { dispatch },
+    mayChange: () => shards.mayChange(),
     onMatchesChanged: (guildId) => matches.invalidate(guildId),
     logger: logger.child({ component: 'games' }),
     onOperation: (kind, ok) => {
@@ -187,7 +207,7 @@ export async function createApp(deps: AppDeps) {
     store,
     discord,
     onChannelMissing: (guildId) => games.directoryMissing(guildId),
-    dispatch: (guildId, name, task) => dispatcher.dispatch(guildId, name, task),
+    dispatch,
     privacyUrl: config.privacyUrl,
     plain,
     logger: logger.child({ component: 'directory' }),
@@ -224,7 +244,6 @@ export async function createApp(deps: AppDeps) {
     dashboard: (guildId) => setupHome(dashboard, guildId, 'space'),
     plain,
     source: {
-      applicationId: config.clientId,
       commandId: (name) => commandIds.get(name),
       fetch: (guildId) => discord.commandPermissions(guildId),
     },
@@ -240,6 +259,7 @@ export async function createApp(deps: AppDeps) {
   });
   const memberParts = memberFeatures({
     service: games,
+    permissions: manage.permissions,
     directoryChannelId: async (guildId) => {
       const { channelId, unwanted } = await store.get(guildId);
       return unwanted ? undefined : channelId;
@@ -251,6 +271,7 @@ export async function createApp(deps: AppDeps) {
   const router = new InteractionRouter({
     dispatcher,
     logger,
+    isServing: () => shards.mayChange(),
     isAllowed: async (guildId) => (await settingsCache.ensure(guildId)).authStatus !== 'blocked',
     onCommand: (name, locale) => {
       count(METRICS.COMMANDS_INVOKED, name);
@@ -298,6 +319,22 @@ export async function createApp(deps: AppDeps) {
       .catch((err: unknown) => logger.warn({ err, guildId }, 'could not greet a server'));
   };
 
+  let idsTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The process that registers them may not be that far yet, so this asks until all are there. */
+  const readIds = (target: Parameters<typeof readCommandIds>[0]): void => {
+    const ask = async (): Promise<boolean> => {
+      commandIds = await readCommandIds(target);
+      return router.definitions.every((d) => commandIds.has(d.name));
+    };
+    ask()
+      .catch((err: unknown) => logger.warn({ err }, 'could not read the command list'))
+      .then((complete) => {
+        if (complete === true || stopped) return;
+        idsTimer = setTimeout(() => readIds(target), 60_000);
+        idsTimer.unref();
+      });
+  };
+  let stopped = false;
   const onReady = (): void => {
     const target = {
       rest: client.rest,
@@ -305,9 +342,9 @@ export async function createApp(deps: AppDeps) {
       testGuildId: config.testGuildId,
     };
     // Here rather than at boot, because Discord may be down then.
-    const ids = deps.registersCommands()
-      ? registerCommands({ ...target, commands: router.definitions, logger })
-      : readCommandIds(target);
+    // One process registers them, or an old one restarting mid-deploy could undo it.
+    if (!shards.ownedShards.includes(0)) return readIds(target);
+    const ids = registerCommands({ ...target, commands: router.definitions, logger });
     ids.then(
       (found) => (commandIds = found),
       (err: unknown) => {
@@ -339,13 +376,16 @@ export async function createApp(deps: AppDeps) {
       guilds: deps.guilds,
       presence: deps.fleetPresence,
       logger,
-      holdsEveryShard: deps.holdsEveryShard,
+      heldShards: () =>
+        shards.leasesProven() ? { owned: shards.ownedShards, total: shards.totalShards } : null,
       onGuildReady,
     }),
     // The members before the presences, which need to know who is a bot.
     members.attach(client),
     presence.attach(client),
     () => {
+      stopped = true;
+      clearTimeout(idsTimer);
       client.off(Events.ClientReady, onReady);
       client.off(Events.ChannelDelete, onChannelDelete);
       client.off(Events.GuildDelete, onGuildDelete);

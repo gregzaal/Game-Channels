@@ -241,6 +241,8 @@ export interface DashboardInput {
   missingPermissions?: string[];
   /** Channels being made now. */
   creating?: number;
+  /** Games that members asked for on cards that couldn't be posted. */
+  unpostedRequests?: string[];
   /** An admin chose to do without the channel people pick their games in. */
   directoryOff?: boolean;
   /** Whether games can be managed one by one, which needs /managegame. */
@@ -267,6 +269,7 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
   const games = [...input.games].sort((a, b) => b.week - a.week || b.members - a.members);
   const { space } = input;
   const status = input.paused ? '⏸️ Paused. Existing channels stay as they are.' : '🟢 On';
+  const waiting = (input.unpostedRequests ?? []).map((name) => `**${mdName(name)}**`);
   const missing = input.missingPermissions ?? [];
   const header = [
     `## Game Channels\n${status}`,
@@ -274,6 +277,11 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
       ? [`⚠️ I am missing these permissions: ${missing.join(', ')}. I carry on once they are back.`]
       : []),
     ...(input.creating ? [`Creating ${plural(input.creating, 'channel')} now.`] : []),
+    ...(waiting.length
+      ? [
+          `Members asked for ${plural(waiting.length, 'channel')}, and I could not post that in the updates channel: ${fitList(waiting, 300, ', ', 5)}. Add one with /addgame.`,
+        ]
+      : []),
     `-# ${plural(games.length, 'channel')}.${input.planLine ? ` ${input.planLine}` : ''}`,
   ].join('\n');
 

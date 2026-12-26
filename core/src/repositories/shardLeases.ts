@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import { DEFAULT_FLEET, fleetAdvisoryKey, type Fleet } from '../domain/fleets.js';
 import { identifyBuckets, shardLeases } from '../db/schema.js';
@@ -7,6 +7,28 @@ export type ShardLease = typeof shardLeases.$inferSelect;
 
 /** A stable advisory-lock key namespace for serializing shard identifies. */
 export const IDENTIFY_ADVISORY_LOCK = 0x5a7c_0001;
+
+/** Serializes claims, so that two processes never both find the shard count free to choose. */
+export const CLAIM_ADVISORY_LOCK = 0x5a7c_0006;
+
+type Executor = Pick<Database, 'select' | 'insert' | 'update' | 'delete' | 'execute'>;
+
+/** Another process runs with a different number of shards. */
+export class ShardCountConflictError extends Error {
+  constructor(
+    readonly configured: number,
+    readonly running: number,
+    /** The latest sign of life of any such process. */
+    readonly lastSeen: Date,
+  ) {
+    super(
+      `TOTAL_SHARDS is ${configured} here, but a bot that is running on this database uses ` +
+        `${running}. The number decides which servers belong to which shard, so all of them ` +
+        'need the same one. Stop every bot, then start them all with the new number.',
+    );
+    this.name = 'ShardCountConflictError';
+  }
+}
 
 /**
  * Repository for shard ownership leases. A lease is a heartbeated row; an
@@ -33,14 +55,14 @@ export class ShardLeaseRepository {
   ) {}
 
   /** Ensures lease rows exist for shards `0..totalShards-1` (idempotent). */
-  async ensureRows(totalShards: number): Promise<void> {
+  async ensureRows(totalShards: number, db: Executor = this.db): Promise<void> {
     if (totalShards <= 0) return;
     const values = Array.from({ length: totalShards }, (_, shardId) => ({
       fleet: this.fleet,
       shardId,
       totalShards,
     }));
-    await this.db
+    await db
       .insert(shardLeases)
       .values(values)
       .onConflictDoNothing({
@@ -59,6 +81,7 @@ export class ShardLeaseRepository {
     instanceId: string,
     totalShards: number,
     leaseTtlMs: number,
+    db: Executor = this.db,
   ): Promise<ShardLease | undefined> {
     const cutoff = new Date(Date.now() - leaseTtlMs);
     const now = new Date();
@@ -76,7 +99,7 @@ export class ShardLeaseRepository {
       lt(shardLeases.heartbeatAt, cutoff),
     );
     if (!takeover) throw new Error('failed to build takeover condition');
-    const [row] = await this.db
+    const [row] = await db
       .insert(shardLeases)
       .values({
         fleet: this.fleet,
@@ -108,6 +131,11 @@ export class ShardLeaseRepository {
    * deterministically: the first instance takes `0..cap-1`, the next `cap..2cap-1`,
    * and so on. With the default cap (`totalShards`) a single instance claims all
    * shards — the self-host behaviour.
+   *
+   * Throws {@link ShardCountConflictError}, and changes nothing, while another instance
+   * holds a live lease under a different `totalShards`. Leases left over from another
+   * count are cleared here, so no row looks claimed that nobody will ever visit, and an
+   * instance that was only stalled finds out at its next heartbeat.
    */
   async claimAvailable(
     instanceId: string,
@@ -115,13 +143,54 @@ export class ShardLeaseRepository {
     leaseTtlMs: number,
     maxShards: number = totalShards,
   ): Promise<number[]> {
-    await this.ensureRows(totalShards);
-    const claimed: number[] = [];
-    for (let shardId = 0; shardId < totalShards && claimed.length < maxShards; shardId++) {
-      const lease = await this.claim(shardId, instanceId, totalShards, leaseTtlMs);
-      if (lease) claimed.push(shardId);
+    return this.db.transaction(async (tx) => {
+      const lockKey = fleetAdvisoryKey(CLAIM_ADVISORY_LOCK, this.fleet, 0);
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${lockKey})`);
+      await this.settleShardCount(tx, instanceId, totalShards, leaseTtlMs);
+      await this.ensureRows(totalShards, tx);
+      const claimed: number[] = [];
+      for (let shardId = 0; shardId < totalShards && claimed.length < maxShards; shardId++) {
+        const lease = await this.claim(shardId, instanceId, totalShards, leaseTtlMs, tx);
+        if (lease) claimed.push(shardId);
+      }
+      return claimed;
+    });
+  }
+
+  private async settleShardCount(
+    tx: Executor,
+    instanceId: string,
+    totalShards: number,
+    leaseTtlMs: number,
+  ): Promise<void> {
+    const others = and(eq(shardLeases.fleet, this.fleet), ne(shardLeases.totalShards, totalShards));
+    const live = await tx
+      .select({ totalShards: shardLeases.totalShards, heartbeatAt: shardLeases.heartbeatAt })
+      .from(shardLeases)
+      .where(
+        and(
+          others,
+          isNotNull(shardLeases.instanceId),
+          ne(shardLeases.instanceId, instanceId),
+          gte(shardLeases.heartbeatAt, new Date(Date.now() - leaseTtlMs)),
+        ),
+      )
+      .orderBy(shardLeases.heartbeatAt);
+    const latest = live.at(-1);
+    if (latest?.heartbeatAt) {
+      throw new ShardCountConflictError(totalShards, latest.totalShards, latest.heartbeatAt);
     }
-    return claimed;
+    await tx.delete(shardLeases).where(and(others, gte(shardLeases.shardId, totalShards)));
+    await tx
+      .update(shardLeases)
+      .set({
+        totalShards,
+        instanceId: null,
+        heartbeatAt: null,
+        claimedAt: null,
+        updatedAt: new Date(),
+      })
+      .where(others);
   }
 
   /**

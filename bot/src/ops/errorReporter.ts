@@ -1,5 +1,6 @@
 import { Routes, type Client } from 'discord.js';
 import type { AlertAudience, AlertRepository, Fleet, Logger } from '@game-channels/core';
+import { runForOperator } from '../runtime/requestContext.js';
 
 /**
  * Reports significant operational errors to an admin Discord channel. This is a
@@ -207,9 +208,11 @@ export class AdminChannelReporter implements ErrorReporter {
        * rejection is caught below exactly like any other failure — never
        * silent, which is the property both checks existed for.
        */
-      await this.opts.client.rest.post(Routes.channelMessages(this.opts.channelId), {
-        body: { content: content.slice(0, 1900) },
-      });
+      await runForOperator(() =>
+        this.opts.client.rest.post(Routes.channelMessages(this.opts.channelId), {
+          body: { content: content.slice(0, 1900) },
+        }),
+      );
       return true;
     } catch (err) {
       this.opts.logger.warn(

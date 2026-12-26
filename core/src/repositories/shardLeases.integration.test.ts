@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { ShardLeaseRepository } from './shardLeases.js';
+import { ShardCountConflictError, ShardLeaseRepository } from './shardLeases.js';
 import type { PgTestEnv } from '../test/pgContainer.js';
 import { startPostgres } from '../test/pgContainer.js';
 import { identifyBuckets, shardLeases } from '../db/schema.js';
@@ -192,5 +192,59 @@ describe('ShardLeaseRepository (integration)', () => {
       repo.reserveIdentify(0, 10_000),
     ]);
     expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+  });
+
+  describe('another shard count', () => {
+    const age = () =>
+      env.handle.db.update(shardLeases).set({ heartbeatAt: new Date(Date.now() - 60_000) });
+
+    it('refuses while a bot with another count runs, and changes nothing', async () => {
+      await repo.claimAvailable('inst-A', 2, 30_000);
+      const before = await repo.list();
+      for (const count of [1, 3]) {
+        await expect(repo.claimAvailable('inst-B', count, 30_000)).rejects.toMatchObject({
+          name: 'ShardCountConflictError',
+          configured: count,
+          running: 2,
+        });
+      }
+      expect(await repo.list()).toEqual(before);
+    });
+
+    it('does not mind the count of another fleet', async () => {
+      await repo.claimAvailable('inst-A', 2, 30_000);
+      const beta = new ShardLeaseRepository(env.handle.db, 'beta');
+      expect(await beta.claimAvailable('inst-B', 3, 30_000)).toEqual([0, 1, 2]);
+    });
+
+    it.each(['released', 'expired', 'its own'])('accepts leases that are %s', async (how) => {
+      await repo.claimAvailable('inst-A', 4, 30_000);
+      if (how === 'released') await repo.releaseAll('inst-A');
+      if (how === 'expired') await age();
+      const name = how === 'its own' ? 'inst-A' : 'inst-B';
+      expect(await repo.claimAvailable(name, 2, 30_000, 1)).toEqual([0]);
+      // Nothing is left of the higher ones, and the one it left alone is free.
+      expect((await repo.list()).map((l) => [l.shardId, l.totalShards, l.instanceId])).toEqual([
+        [0, 2, name],
+        [1, 2, null],
+      ]);
+    });
+
+    it('tells a bot that was only stalled that its lease is gone', async () => {
+      await repo.claimAvailable('inst-A', 2, 30_000);
+      await age();
+      await repo.claimAvailable('inst-B', 3, 30_000, 1);
+      expect(await repo.heartbeat('inst-A', [0, 1])).toEqual([]);
+    });
+
+    it('lets one of two that start at the same moment decide', async () => {
+      const results = await Promise.allSettled([
+        repo.claimAvailable('inst-A', 2, 30_000, 1),
+        repo.claimAvailable('inst-B', 3, 30_000, 1),
+      ]);
+      const failed = results.filter((r) => r.status === 'rejected');
+      expect(failed).toHaveLength(1);
+      expect(failed[0]!.reason).toBeInstanceOf(ShardCountConflictError);
+    });
   });
 });

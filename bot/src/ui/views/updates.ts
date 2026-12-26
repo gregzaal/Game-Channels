@@ -58,7 +58,7 @@ export interface SuggestDoneInput {
 export function suggestDoneView(input: SuggestDoneInput): MessageView {
   const buttons = [];
   if (input.undo) buttons.push(button(ids.sug.undo(input.updateId), 'Undo'));
-  if (input.undo && input.manageGameId !== undefined) {
+  if (input.manageGameId !== undefined) {
     buttons.push(button(ids.mg.open(input.manageGameId), 'Manage'));
   }
   return message([

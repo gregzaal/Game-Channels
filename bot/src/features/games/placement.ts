@@ -264,7 +264,7 @@ export class Placement {
     const game = await games.get(guildId, gameId);
     const parentId = await this.categoryId(guildId, toOrdinal);
     if (!game?.channelId || game.placedBy === 'person' || !parentId) return DONE;
-    const channel = discord.cachedChannels(guildId)?.find((c) => c.id === game.channelId);
+    const channel = discord.cachedChannel(guildId, game.channelId);
     // Saved first, so that stopping in between never looks like a person's move.
     await games.update(gameId, { parentId });
     if (channel?.parentId === parentId) return DONE;

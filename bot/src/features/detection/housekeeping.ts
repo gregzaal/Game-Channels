@@ -1,6 +1,7 @@
 import type {
   ActivityRepository,
   CatalogueRepository,
+  GameRequestRepository,
   JobRunRepository,
   Logger,
 } from '@game-channels/core';
@@ -14,7 +15,7 @@ const TRY_EVERY_MS = 60 * 60_000;
 const FIRST_TRY_MS = 60_000;
 
 /**
- * Deletes activity past its 7 days, and catalogue names nothing refers to any more. One
+ * Deletes activity past its 7 days, requests past their 30, and catalogue names nothing refers to any more. One
  * instance does it, however many are running.
  */
 export class Housekeeping {
@@ -25,6 +26,7 @@ export class Housekeeping {
     private readonly deps: {
       runs: Pick<JobRunRepository, 'reserveRun'>;
       activity: Pick<ActivityRepository, 'purge'>;
+      requests: Pick<GameRequestRepository, 'purge'>;
       catalogue: Pick<CatalogueRepository, 'deleteUnusedObserved'>;
       instanceId: string;
       logger: Logger;
@@ -47,13 +49,16 @@ export class Housekeeping {
 
   /** Does nothing if it ran within the last 6 hours. Never rejects. */
   async runOnce(): Promise<void> {
-    const { runs, activity, catalogue, instanceId, logger } = this.deps;
+    const { runs, activity, requests, catalogue, instanceId, logger } = this.deps;
     try {
       if (!(await runs.reserveRun(JOB, SPACING_MS, instanceId, JOB_SLOT)).ok) return;
       const now = this.deps.now?.() ?? new Date();
       const rows = await activity.purge(now);
+      const asked = await requests.purge(now);
       const names = await catalogue.deleteUnusedObserved(now);
-      if (rows > 0 || names > 0) logger.info({ rows, names }, 'deleted old activity');
+      if (rows > 0 || asked > 0 || names > 0) {
+        logger.info({ rows, requests: asked, names }, 'deleted old activity');
+      }
     } catch (err) {
       logger.error({ err }, 'deleting old activity failed');
     }

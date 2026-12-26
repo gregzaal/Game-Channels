@@ -90,7 +90,7 @@ export class Manager implements Pick<
       .filter((g) => g.id !== gameId && !g.archived && g.week > week)
       .filter((g) => looksLikeSameGame(game.name, g.name))
       .sort((a, b) => b.week - a.week)[0];
-    const channel = discord.cachedChannels(guildId)?.find((c) => c.id === game.channelId);
+    const channel = discord.cachedChannel(guildId, game.channelId);
     return {
       id: game.id,
       name: game.name,

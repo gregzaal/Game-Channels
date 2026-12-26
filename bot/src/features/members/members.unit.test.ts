@@ -53,6 +53,7 @@ function setup() {
   };
   const { features } = memberFeatures({
     service,
+    permissions: { allows: async (i) => i.memberPermissions?.has(1n) ?? false },
     directoryChannelId: async () => '500000000000000001',
     privacyUrl: 'https://example.com/privacy',
   });
@@ -98,7 +99,9 @@ describe('/games, /join and /leave', () => {
     expect((await t.run('command', 'join', 'id:2')).said()).toContain('You are in');
     expect((await t.run('command', 'join', '2048')).said()).toContain('You are in');
     expect([...t.joined]).toEqual([1, 2, 3]);
-    expect((await t.run('command', 'join', 'zzzz')).said()).toContain('No game here');
+    const none = (await t.run('command', 'join', 'zzzz')).said();
+    expect(none).toContain('**zzzz** has no channel here yet. Run /addgame to ask the admins');
+    expect((await t.run('command', 'join', 'id:99')).said()).toContain('not here any more');
   });
 
   it('asks before leaving, from a channel, by name and from the posted button', async () => {

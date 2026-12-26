@@ -1,5 +1,6 @@
 import type { OperationKind, OperationRow } from '@game-channels/core';
 import { MembersNeededError, type GamesContext } from './context.js';
+import { NotServingError } from '../../runtime/leaseGuard.js';
 import { isOutage } from './outage.js';
 
 /** What one step came to. Domain rows are already saved when a runner returns it. */
@@ -117,6 +118,8 @@ export class OperationEngine {
       const result: StepResult = runner
         ? await runner.run(op)
         : { kind: 'failed', reason: `nothing runs ${op.kind}` };
+      // Whoever holds the shard by now has gone on from here, and this would set it back.
+      if (this.ctx.deps.mayChange?.() === false) throw new NotServingError();
       state.outages = 0;
       switch (result.kind) {
         case 'next':
@@ -126,12 +129,12 @@ export class OperationEngine {
           logger.info({ guildId, operation: op.id, reason: result.reason }, 'operation is waiting');
           return result.ms;
         case 'done':
-          await operations.finish(op.id, 'done');
-          this.announce(op, true);
+          if (await operations.finish(op.id, 'done')) this.announce(op, true);
           return 0;
         case 'cancelled':
-          await operations.finish(op.id, 'cancelled', { error: result.reason });
-          this.announce(op, false);
+          if (await operations.finish(op.id, 'cancelled', { error: result.reason })) {
+            this.announce(op, false);
+          }
           return 0;
         case 'failed':
           await this.fail(op, result.reason);
@@ -152,7 +155,7 @@ export class OperationEngine {
   ): Promise<number> {
     const { operations, logger } = this.ctx.deps;
     const details = { err, guildId, operation: op?.id, kind: op?.kind, step: op?.step };
-    if (!op || isOutage(err)) {
+    if (!op || isOutage(err) || this.ctx.deps.mayChange?.() === false) {
       const ms = OUTAGE_MS[Math.min(state.outages++, OUTAGE_MS.length - 1)]!;
       logger.warn({ ...details, ms }, 'operation step interrupted, trying again');
       return ms;
@@ -173,8 +176,8 @@ export class OperationEngine {
 
   private async fail(op: OperationRow, reason: string): Promise<void> {
     await this.runners.get(op.kind)?.onFailed(op, reason);
-    await this.ctx.deps.operations.finish(op.id, 'failed', { error: reason });
-    this.announce(op, false);
+    const ended = await this.ctx.deps.operations.finish(op.id, 'failed', { error: reason });
+    if (ended) this.announce(op, false);
   }
 
   private announce(op: OperationRow, ok: boolean): void {

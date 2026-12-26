@@ -64,6 +64,8 @@ describe('schema on a real Postgres', () => {
       'catalogue_state',
       'game_app_ids',
       'game_names',
+      'game_request_waits',
+      'game_requests',
       'games',
       'guild_fleet_presence',
       'guild_game_matches',

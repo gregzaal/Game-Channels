@@ -15,7 +15,6 @@ export interface CommandPermissions {
 }
 
 export interface PermissionSource {
-  applicationId: string;
   /** Undefined until the commands are registered. */
   commandId(name: string): string | undefined;
   /** The server's overrides for this bot's commands, from the Discord actions module. */
@@ -41,8 +40,11 @@ export const PANEL_RULE: Rule = { base: ManageChannels, commands: ['setup', 'man
 export const SETUP_RULE: Rule = { base: ManageGuild, commands: ['setup'] };
 /** The parts `/welcome-message` shares with it. */
 export const WELCOME_RULE: Rule = { base: ManageGuild, commands: ['setup', 'welcome-message'] };
-/** The parts `/addgame` shares with it. */
-export const ADD_GAME_RULE: Rule = { base: ManageChannels, commands: ['setup', 'addgame'] };
+/**
+ * Creating a channel with `/addgame`. The command itself is open to everyone, so a grant for
+ * it only lets someone ask, and must never be listed here.
+ */
+export const ADD_GAME_RULE: Rule = { base: ManageChannels, commands: ['setup', 'managegame'] };
 
 const ROLE = 1;
 const USER = 2;
@@ -78,11 +80,10 @@ export class CardPermissions {
     overrides: CommandPermissions[],
     name: string,
   ): boolean {
+    // Only the command's own overrides. Allowing the whole bot for a role lets it use /games
+    // and /addgame, and must not make admins of everyone in it.
     const command = this.source.commandId(name);
-    // A command's own overrides replace the application's, they don't add to them.
-    const entry =
-      overrides.find((o) => o.id === command) ??
-      overrides.find((o) => o.id === this.source.applicationId);
+    const entry = overrides.find((o) => o.id === command);
     if (!entry) return false;
 
     const userId = interaction.user.id;

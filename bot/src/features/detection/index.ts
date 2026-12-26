@@ -27,6 +27,7 @@ export interface DetectionDeps {
   roleIds: (guildId: string) => ReadonlySet<string> | null;
   logger: Logger;
   onWritten?: DetectorDeps['onWritten'];
+  mayChange?: () => boolean;
   now?: () => Date;
 }
 
@@ -50,6 +51,7 @@ export function createDetection(deps: DetectionDeps): {
     prefs,
     logger,
     ...(deps.onWritten ? { onWritten: deps.onWritten } : {}),
+    ...(deps.mayChange ? { mayChange: deps.mayChange } : {}),
     ...(deps.now ? { now: deps.now } : {}),
   });
   return { detector, matches };

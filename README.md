@@ -25,7 +25,7 @@ It only sees games that Discord shows as someone's activity. Members who hide th
 | `/setup` | Set up Game Channels, or change how it works | Manage Server |
 | `/welcome-message` | Turn the welcome message on or off, or change it. It is posted in the game's channel and is off by default. | Manage Server |
 | `/managegame` | Edit, merge, archive or delete a game. | Manage Channels |
-| `/addgame` | Add a game by hand. If you pick an existing channel, it asks first, because only the game's players will see it afterwards. | Manage Channels |
+| `/addgame` | Ask the admins for a channel for a game, up to 3 times a day. Admins get the channel at once, however few people play it, and can use an existing one. It asks before it does that, because only the game's players will see it afterwards. | Everyone |
 | `/ping` | Check that the bot is responding | Everyone |
 | `/invite` | Add Game Channels to another server | Everyone |
 
@@ -37,6 +37,8 @@ The last column is who may use each command by default. You can change who may u
 |---|---|
 | Who played which game, and the date they were last seen playing it | 7 days. Also deleted when the person turns automatic adding off or leaves the server. |
 | Which games a person has joined or left | While they are in the server |
+| Who asked for a channel for a game, and when | 30 days. Also deleted when the person leaves the server. |
+| How often admins said "Not now" to a person's request for a game, and until when they wait | While they are in the server, or until the game gets a channel |
 | A person's choice to turn automatic adding off | While the bot is in the server, then 30 days |
 | Your server's settings, games and channels | While the bot is in the server, then 30 days, so adding it again restores your setup |
 

@@ -15,6 +15,7 @@ import { GuildFleetPresenceRepository } from './guildFleetPresence.js';
 const A = '200000000000000001';
 const B = '200000000000000002';
 const C = '200000000000000003';
+const ALL = { owned: [0], total: 1 };
 
 describe('GuildFleetPresenceRepository (integration)', () => {
   let env: PgTestEnv;
@@ -163,7 +164,7 @@ describe('GuildFleetPresenceRepository (integration)', () => {
       await prod.markPresent(A);
       await prod.markPresent(B);
 
-      const result = await prod.reconcilePresence([B, C]);
+      const result = await prod.reconcilePresence([B, C], ALL);
 
       expect(result).toEqual({ added: 1, removed: 1 });
       expect(await prod.isPresent(A)).toBe(false);
@@ -180,7 +181,7 @@ describe('GuildFleetPresenceRepository (integration)', () => {
       await prod.markPresent(A);
       await prod.markPresent(B);
 
-      expect(await prod.reconcilePresence([])).toEqual({ added: 0, removed: 0 });
+      expect(await prod.reconcilePresence([], ALL)).toEqual({ added: 0, removed: 0 });
 
       expect(await prod.isPresent(A)).toBe(true);
       expect(await prod.isPresent(B)).toBe(true);
@@ -191,7 +192,7 @@ describe('GuildFleetPresenceRepository (integration)', () => {
       await beta.markPresent(A);
       await prod.markPresent(A);
 
-      await prod.reconcilePresence([B]);
+      await prod.reconcilePresence([B], ALL);
 
       expect(await beta.isPresent(A)).toBe(true);
       expect(await prod.isPresent(A)).toBe(false);
@@ -201,11 +202,22 @@ describe('GuildFleetPresenceRepository (integration)', () => {
     it('is a no-op when nothing changed', async () => {
       await prod.markPresent(A);
       await prod.markPresent(B);
-      expect(await prod.reconcilePresence([A, B])).toEqual({ added: 0, removed: 0 });
+      expect(await prod.reconcilePresence([A, B], ALL)).toEqual({ added: 0, removed: 0 });
+    });
+
+    /** Two of four shards. What the bot sees says nothing about the servers on the others. */
+    it('only narrows within its own shards', async () => {
+      const onShard = (shard: number, n: number): string =>
+        String((BigInt(n * 4 + shard) << 22n) + 7n);
+      const [here, gone, elsewhere] = [onShard(1, 9), onShard(3, 8), onShard(2, 7)];
+      for (const id of [here, gone, elsewhere]) await prod.markPresent(id);
+      const shards = { owned: [1, 3], total: 4 };
+      expect(await prod.reconcilePresence([here], shards)).toEqual({ added: 0, removed: 1 });
+      expect([await prod.isPresent(gone), await prod.isPresent(elsewhere)]).toEqual([false, true]);
     });
 
     it('does not double-count a duplicated guild id', async () => {
-      expect(await prod.reconcilePresence([A, A, B])).toEqual({ added: 2, removed: 0 });
+      expect(await prod.reconcilePresence([A, A, B], ALL)).toEqual({ added: 2, removed: 0 });
     });
   });
   describe('markManyPresent', () => {
@@ -243,10 +255,10 @@ describe('GuildFleetPresenceRepository (integration)', () => {
    */
   it('reconciles a batch larger than one chunk', async () => {
     const many = Array.from({ length: 600 }, (_, i) => String(300000000000000000n + BigInt(i)));
-    expect(await prod.reconcilePresence(many)).toEqual({ added: 600, removed: 0 });
+    expect(await prod.reconcilePresence(many, ALL)).toEqual({ added: 600, removed: 0 });
 
     const kept = many.slice(0, 400);
-    expect(await prod.reconcilePresence(kept)).toEqual({ added: 0, removed: 200 });
+    expect(await prod.reconcilePresence(kept, ALL)).toEqual({ added: 0, removed: 200 });
     expect(await prod.isPresent(many[0]!)).toBe(true);
     expect(await prod.isPresent(many[599]!)).toBe(false);
   });

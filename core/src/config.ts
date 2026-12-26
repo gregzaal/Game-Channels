@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import { DEFAULT_FLEET, FLEETS } from './domain/fleets.js';
 
+/** What a process is called when nobody named it. */
+const DEFAULT_INSTANCE_ID = 'local';
 const REPOSITORY_URL = 'https://github.com/gregzaal/Game-Channels';
 /**
  * Application configuration, validated with zod at startup. The process should
@@ -82,7 +84,7 @@ export const configSchema = z
      * unique per running process — two instances sharing an id corrupt the shard
      * leases (each thinks it owns the other's shards). Compose sets it; else `local`.
      */
-    instanceId: z.string().min(1).default('local'),
+    instanceId: z.string().min(1).default(DEFAULT_INSTANCE_ID),
 
     /** HTTP port for the health / diagnostics endpoint. */
     httpPort: z.coerce.number().int().min(0).max(65535).default(8080),
@@ -240,6 +242,17 @@ export const configSchema = z
         message:
           'ADMIN_CHANNEL_ID is required when SELF_HOSTED=false. Without it every operational ' +
           'alert is silently discarded. Set it to a private text channel the bot can post in.',
+      });
+    }
+
+    /** Two processes with one name would each take the other's shards for their own. */
+    if (cfg.expectedInstances > 1 && cfg.instanceId === DEFAULT_INSTANCE_ID) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['instanceId'],
+        message:
+          'INSTANCE_ID is required when EXPECTED_INSTANCES is above 1. ' +
+          'Give every process a different one.',
       });
     }
 

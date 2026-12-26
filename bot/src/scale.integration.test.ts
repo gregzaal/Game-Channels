@@ -257,7 +257,8 @@ describe.skipIf(!process.env['SCALE'])('one very large server', () => {
     t.latencyMs = LATENCY_MS;
     joinable = NAMES.slice(0, 15);
     // Not before a channel is there.
-    answers = /You are (already )?in|no games to join yet|No game here has that name/;
+    answers =
+      /You are (already )?in|no games to join yet|No game here has that name|has no channel here yet/;
     await measure('switch-on', async () => {
       await t.press(ids.setup.switchOn(), preview.message);
       await t.advance(5 * MINUTE);

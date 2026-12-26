@@ -51,6 +51,7 @@ const UPDATE_KINDS = [
   'problem',
 ] as const;
 const UPDATE_STATES = ['open', 'accepted', 'dismissed', 'undone', 'expired', 'info'] as const;
+const REQUEST_STATES = ['open', 'refused', 'added', 'told'] as const;
 const OPERATION_KINDS = [
   'create',
   'promote',
@@ -437,6 +438,63 @@ export const updates = pgTable(
       .where(sql`state = 'open'`),
     index('updates_guild_idx').on(t.guildId, t.createdAt),
     index('updates_game_idx').on(t.gameId),
+  ],
+);
+
+/**
+ * Who asked for a channel for a game, on the card that asks an admin. Deleted after 30 days,
+ * and when the person leaves the server.
+ */
+export const gameRequests = pgTable(
+  'game_requests',
+  {
+    /** A game has one open card at most, so this also allows one open request per person. */
+    updateId: bigint('update_id', { mode: 'number' })
+      .notNull()
+      .references(() => updates.id, { onDelete: 'cascade' }),
+    userId: text('user_id').notNull(),
+    guildId: text('guild_id')
+      .notNull()
+      .references(() => guilds.guildId, { onDelete: 'cascade' }),
+    gameId: bigint('game_id', { mode: 'number' })
+      .notNull()
+      .references(() => games.id),
+    state: text('state', { enum: REQUEST_STATES }).notNull().default('open'),
+    /** It opened the card, which is what the daily limit counts. */
+    opened: boolean('opened').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.updateId, t.userId] }),
+    index('game_requests_guild_user_idx').on(t.guildId, t.userId),
+    index('game_requests_game_idx').on(t.gameId),
+  ],
+);
+
+/**
+ * How often the admins said "Not now" to a person's requests for a game. Deleted when the
+ * person leaves the server, and when the game gets a channel.
+ */
+export const gameRequestWaits = pgTable(
+  'game_request_waits',
+  {
+    guildId: text('guild_id')
+      .notNull()
+      .references(() => guilds.guildId, { onDelete: 'cascade' }),
+    gameId: bigint('game_id', { mode: 'number' })
+      .notNull()
+      .references(() => games.id),
+    /** `everyone` for the wait that holds for the whole server. */
+    userId: text('user_id').notNull(),
+    refusals: integer('refusals').notNull(),
+    /** Null means for good, after "Never". */
+    until: timestamp('until', { withTimezone: true }),
+    /** What `until` was before the last answer, for Undo. */
+    wasUntil: timestamp('was_until', { withTimezone: true }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.guildId, t.gameId, t.userId] }),
+    index('game_request_waits_game_idx').on(t.gameId),
   ],
 );
 

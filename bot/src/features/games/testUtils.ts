@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import {
   ActivityRepository,
   CatalogueRepository,
+  GameRequestRepository,
   GuildGameRepository,
   GuildRepository,
   GuildResourceRepository,
@@ -116,6 +117,7 @@ export async function everywhere(
 /** Answers from the cache, which can't fail. */
 const SYNC = new Set([
   'cachedChannels',
+  'cachedChannel',
   'cachedRoleIds',
   'cachedRoles',
   'botRolePosition',
@@ -168,6 +170,7 @@ export class World {
       operations: new OperationRepository(db),
       resources: new GuildResourceRepository(db),
       updates: new UpdateRepository(db),
+      requests: new GameRequestRepository(db),
     };
     this.guild.onChange = (ids) => {
       for (const id of ids) {
@@ -239,6 +242,7 @@ export class World {
         operations: this.mortal(this.repos.operations, life),
         resources: this.mortal(this.repos.resources, life),
         updates: this.mortal(this.repos.updates, life),
+        requests: this.mortal(this.repos.requests, life),
         activity: this.mortal(new ActivityRepository(this.db), life),
         settings: guilds,
         changeSettings: this.settings,

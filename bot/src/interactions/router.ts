@@ -73,6 +73,8 @@ export interface RouterDeps {
   logger: Logger;
   /** False for a server the operator has blocked. */
   isAllowed?: (guildId: string) => Promise<boolean>;
+  /** False while another process may be answering for this one, so silence is right. */
+  isServing?: () => boolean;
   onCommand?: (name: string, locale: string) => void;
 }
 
@@ -114,6 +116,7 @@ export class InteractionRouter {
 
   /** Never rejects. */
   async handle(interaction: Interaction): Promise<void> {
+    if (this.deps.isServing?.() === false) return;
     if (interaction.isAutocomplete()) return this.autocomplete(interaction);
     if (interaction.isChatInputCommand()) {
       const command = this.commands.get(interaction.commandName);
@@ -163,6 +166,8 @@ export class InteractionRouter {
      */
     const task = (): Promise<string | undefined> =>
       runInteractive(async () => {
+        // It may have waited in the queue for a while.
+        if (this.deps.isServing?.() === false) return undefined;
         if (!(await this.allowed(guildId, logger))) return TEXT.notAllowed;
         try {
           await handler.run({ interaction, guildId, args, respond, logger });

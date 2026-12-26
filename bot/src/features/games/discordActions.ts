@@ -121,6 +121,8 @@ export interface DiscordActions {
 
   /** Null while Discord hasn't sent the server, which says nothing about what is in it. */
   cachedChannels(guildId: string): ChannelInfo[] | null;
+  /** One of them, for a fraction of the work. Undefined when it isn't there, or as above. */
+  cachedChannel(guildId: string, channelId: string | null): ChannelInfo | undefined;
   /** How long until Discord takes another change to who sees a channel or has a role. */
   cooldownMs(guildId: string): number;
   /** Every role, `@everyone` included, or null as above. */
@@ -491,6 +493,11 @@ export class RestDiscordActions implements DiscordActions {
     const guild = this.guild(guildId);
     if (!guild) return null;
     return [...guild.channels.cache.values()].flatMap((c) => (c.isThread() ? [] : [fromCache(c)]));
+  }
+
+  cachedChannel(guildId: string, channelId: string | null): ChannelInfo | undefined {
+    const channel = channelId && this.guild(guildId)?.channels.cache.get(channelId);
+    return channel && !channel.isThread() ? fromCache(channel) : undefined;
   }
 
   cachedRoleIds(guildId: string): ReadonlySet<string> | null {

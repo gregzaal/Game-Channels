@@ -204,13 +204,13 @@ export class GuildFleetPresenceRepository {
    * removed is visible in the logs rather than inferred later from a support
    * ticket.
    *
-   * **Only ever narrows to guilds this fleet has rows for.** A fleet that owns
+   * **Only ever narrows to guilds this fleet has rows for.** An instance that owns
    * a subset of shards sees a subset of guilds, so "not in my cache" is not
-   * "not in the guild" — callers pass the full set for the fleet, and the
-   * caller in `index.ts` runs this only when the instance holds every shard.
+   * "not in the guild". It passes its shards, and nothing outside them is marked.
    */
   async reconcilePresence(
     presentGuildIds: Iterable<string>,
+    shards: { owned: readonly number[]; total: number },
     at = new Date(),
   ): Promise<{ added: number; removed: number }> {
     const present = [...new Set(presentGuildIds)];
@@ -277,6 +277,10 @@ export class GuildFleetPresenceRepository {
           isNull(guildFleetPresence.removedAt),
           sql`${guildFleetPresence.guildId} <> ALL(
             ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(present)}::jsonb))
+          )`,
+          // Discord's own formula for which shard a guild is on.
+          sql`(${guildFleetPresence.guildId}::bigint >> 22) % ${shards.total}::int = ANY(
+            ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(shards.owned)}::jsonb)::bigint)
           )`,
         ),
       )

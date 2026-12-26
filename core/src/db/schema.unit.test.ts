@@ -25,6 +25,7 @@ describe('schema enums match the domain', () => {
     'memberships.source': [schema.memberships.source, types.MEMBERSHIP_SOURCES],
     'updates.kind': [schema.updates.kind, types.UPDATE_KINDS],
     'updates.state': [schema.updates.state, types.UPDATE_STATES],
+    'game_requests.state': [schema.gameRequests.state, types.REQUEST_STATES],
     'operations.kind': [schema.operations.kind, types.OPERATION_KINDS],
     'operations.state': [schema.operations.state, types.OPERATION_STATES],
     'guild_resources.kind': [schema.guildResources.kind, types.GUILD_RESOURCE_KINDS],

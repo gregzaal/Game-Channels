@@ -585,7 +585,7 @@ export class Reconciler {
   /** Roles that see a channel only because it took over the permissions of its category. */
   private fromCategory(game: GuildGameRow, channel: ChannelInfo): string[] {
     const { discord } = this.d.ctx.deps;
-    const parent = discord.cachedChannels(game.guildId)?.find((c) => c.id === channel.parentId);
+    const parent = discord.cachedChannel(game.guildId, channel.parentId);
     const there = new Set(this.d.access.otherRoles(game, parent?.overwrites ?? []));
     return this.d.access.otherRoles(game, channel.overwrites).filter((id) => there.has(id));
   }
@@ -806,8 +806,7 @@ export class Reconciler {
 
   private mayHaveEntry(game: GuildGameRow, userId: string): boolean {
     if (game.accessMode !== 'role') return true;
-    const channels = this.d.ctx.deps.discord.cachedChannels(game.guildId);
-    const channel = channels?.find((c) => c.id === game.channelId);
+    const channel = this.d.ctx.deps.discord.cachedChannel(game.guildId, game.channelId);
     return !channel || channel.overwrites.some((o) => o.id === userId);
   }
 

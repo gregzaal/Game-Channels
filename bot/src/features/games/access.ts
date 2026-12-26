@@ -78,8 +78,7 @@ export class AccessWriter {
   }
 
   private cached(game: GuildGameRow): Overwrite[] | undefined {
-    return this.ctx.deps.discord.cachedChannels(game.guildId)?.find((c) => c.id === game.channelId)
-      ?.overwrites;
+    return this.ctx.deps.discord.cachedChannel(game.guildId, game.channelId)?.overwrites;
   }
 
   /**

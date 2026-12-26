@@ -33,7 +33,8 @@ export class Threads {
   async home(guildId: string): Promise<string | undefined> {
     const { discord, resources } = this.ctx.deps;
     const [row] = await resources.list(guildId, 'directory_channel');
-    return discord.cachedChannels(guildId)?.find((c) => c.id === row?.discordId && !c.hidden)?.id;
+    const channel = discord.cachedChannel(guildId, row?.discordId ?? null);
+    return channel?.hidden ? undefined : channel?.id;
   }
 
   /**

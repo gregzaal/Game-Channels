@@ -8,6 +8,7 @@ import { deleteNoticeView } from '../../ui/views/updates.js';
 import { message, text } from '../../ui/components.js';
 import { createManage } from './index.js';
 import {
+  ADD_GAME_RULE,
   CARD_RULE,
   CardPermissions,
   PANEL_RULE,
@@ -31,7 +32,7 @@ function fakeService(count = 3) {
     week: i % 7,
   }));
   const ignored = new Set<number>();
-  const card = { open: true };
+  const card = { open: true, asked: [] as string[] };
   const problem = { open: true };
   const back = new Set<number>();
   const notice = { kept: new Set<number>(), deleted: new Set<number>(), off: false };
@@ -97,7 +98,14 @@ function fakeService(count = 3) {
       const undone = ignored.delete(id) || change(id, false).result === 'done';
       return { result: undone ? ('undone' as const) : ('too_late' as const), name: 'G' };
     }),
-    suggestion: vi.fn(async () => ({ name: 'Hades II', week: 5, open: card.open })),
+    suggestion: vi.fn(async () => ({
+      updateId: 5,
+      name: 'Hades II',
+      week: 5,
+      open: card.open,
+      asked: card.asked,
+      archived: false,
+    })),
     resolveSuggestion: vi.fn(
       async (
         _g: string,
@@ -107,10 +115,17 @@ function fakeService(count = 3) {
         if (!card.open) return { result: 'already_resolved' };
         card.open = false;
         const name = 'Hades II';
-        if (choice.action === 'create') return { result: 'started', gameId: 1, name };
-        if (choice.action === 'later') return { result: 'later', name, askAgainAt: 10 };
-        if (choice.action === 'never') return { result: 'never', name };
-        return { result: 'merged', name, intoName: 'Game 1' };
+        const asked = card.asked.length;
+        if (choice.action === 'create') {
+          return { result: 'started', gameId: 1, name, asked, restored: false };
+        }
+        if (choice.action === 'later') {
+          const refused = card.asked.map((userId) => ({ userId, days: 7 }));
+          return { result: 'later', name, askAgainAt: 10, refused, returnsAt: 4 };
+        }
+        if (choice.action === 'never') return { result: 'never', name, asked };
+        const into = { intoName: 'Game 1', intoId: 1, channelId: snowflake(1) };
+        return { result: 'merged', name, ...into, asked };
       },
     ),
     undoSuggestion: vi.fn(async () => {
@@ -158,7 +173,6 @@ function setup(count?: number, options: { blocked?: boolean; grants?: CommandPer
     settings,
     dashboard: async () => message([text('the dashboard')]),
     source: {
-      applicationId: 'app',
       commandId: (name) => `${name}-command`,
       fetch: async () => options.grants ?? [],
     },
@@ -360,6 +374,25 @@ describe('public cards', () => {
     expect((await t.run('button', ids.sug.undo(5), PUBLIC)).said()).toContain('too late');
   });
 
+  it('says what follows for the people who asked, and only takes back a refusal', async () => {
+    for (const [action, words, undo] of [
+      ['create', 'Approved by', false],
+      ['later', `<@${snowflake(3)}> not for 7 days`, true],
+      ['never', 'take requests for it', true],
+    ] as const) {
+      const t = setup();
+      t.card.asked = [snowflake(3)];
+      const said = (await t.run('button', ids.sug[action](5), PUBLIC)).said();
+      expect(said).toContain(words);
+      expect(said.includes(ids.sug.undo(5))).toBe(undo);
+    }
+    const t = setup();
+    t.card.asked = [snowflake(3), snowflake(4)];
+    const merged = await t.run('modal', ids.sug.saveMerge(5), { ...PUBLIC, fields: merge(2) });
+    expect(merged.said()).toContain('2 people who asked were added to <#');
+    expect(merged.said()).not.toContain(ids.sug.undo(5));
+  });
+
   it('adds a suggestion to an existing game', async () => {
     const t = setup();
     checkModal((await t.run('button', ids.sug.merge(5), PUBLIC)).shown[0]!);
@@ -458,7 +491,6 @@ describe('who may press', () => {
   const role = (id: string, permission: boolean) => ({ id, type: 1, permission });
   const user = (permission: boolean) => ({ id: USER, type: 2, permission });
   const source = (fetch: () => Promise<CommandPermissions[]>) => ({
-    applicationId: 'app',
     commandId: (name: string) => name,
     fetch,
   });
@@ -473,8 +505,10 @@ describe('who may press', () => {
     expect(await allows([{ id: 'setup', permissions: [role('mods', true), user(false)] }])).toBe(
       false,
     );
-    expect(await allows([{ id: 'app', permissions: [role('mods', true)] }])).toBe(true);
-    // The command's own settings replace the application's.
+    // Allowing the whole bot for a role makes nobody an admin.
+    for (const rule of [CARD_RULE, PANEL_RULE, SETUP_RULE, ADD_GAME_RULE]) {
+      expect(await allows([{ id: 'app', permissions: [role('mods', true)] }], rule)).toBe(false);
+    }
     expect(
       await allows([
         { id: 'app', permissions: [role('mods', true)] },
@@ -483,8 +517,11 @@ describe('who may press', () => {
     ).toBe(false);
   });
 
-  it('takes a grant for /managegame for the panel only', async () => {
+  it('takes a grant for /managegame for the panel and for adding games only', async () => {
     const grant = [{ id: 'managegame', permissions: [role('mods', true)] }];
+    expect(await allows(grant, ADD_GAME_RULE)).toBe(true);
+    const ask = [{ id: 'addgame', permissions: [role('mods', true)] }];
+    expect(await allows(ask, ADD_GAME_RULE)).toBe(false);
     expect(await allows(grant, PANEL_RULE)).toBe(true);
     expect(await allows(grant, CARD_RULE)).toBe(false);
     expect(await allows(grant, SETUP_RULE)).toBe(false);

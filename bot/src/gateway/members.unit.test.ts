@@ -8,12 +8,13 @@ const member = (id: string, roles: string[] = [], bot?: boolean) => ({
   roles,
 });
 
-async function setup(tracked: string[] = []) {
+async function setup(tracked: string[] = [], serves = true) {
   const sent: { d: { user_ids: string[]; nonce: string } }[] = [];
   let roles = tracked;
   const members = new MemberDirectory({
     send: (_guildId, payload) => void sent.push(payload as (typeof sent)[number]),
     loadTrackedRoles: async () => new Map(roles.length ? [[G, roles]] : []),
+    serves: () => serves,
     batchMs: 5,
     timeoutMs: 60,
   });
@@ -122,5 +123,16 @@ describe('MemberDirectory', () => {
     setTracked([]);
     await members.refresh(G);
     expect(log).toEqual(['roles 1', 'left 1', 'tracking']);
+  });
+
+  it("leaves a server on another process's shards alone", async () => {
+    const { members, setTracked } = await setup([ROLE], false);
+    const changed: string[] = [];
+    members.onTrackingChanged((guildId) => changed.push(guildId));
+    setTracked([]);
+    await members.refresh(G);
+    setTracked([ROLE]);
+    await members.refresh();
+    expect(changed).toEqual([]);
   });
 });

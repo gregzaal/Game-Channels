@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ShardLeaseRepository } from '@game-channels/core';
+import { ShardCountConflictError, type ShardLeaseRepository } from '@game-channels/core';
 import { ShardLeaseManager } from './shardLeaseManager.js';
 import { fakeLogger } from './testUtils.js';
 
@@ -416,6 +416,69 @@ describe('ShardLeaseManager', () => {
     it('is unproven when it owns nothing at all', () => {
       const mgr = managerWithClock(fakeRepo());
       expect(mgr.leasesProven()).toBe(false);
+    });
+  });
+
+  describe('changes', () => {
+    it('stop a request before the lease ends, and for good once it is lost', async () => {
+      let now = 1_000_000;
+      const heartbeat = vi.fn(async () => [0, 1]);
+      const repo = fakeRepo({ claimAvailable: vi.fn(async () => [0, 1]), heartbeat });
+      const mgr = new ShardLeaseManager({
+        repo,
+        logger: fakeLogger(),
+        instanceId: 'i1',
+        totalShards: 4,
+        now: () => now,
+      });
+      expect(mgr.mayChange()).toBe(false);
+      await mgr.claim();
+      now += 15_000;
+      expect(mgr.mayChange()).toBe(true);
+      now += 1;
+      // The lease has 15 seconds left, which a request may take.
+      expect([mgr.mayChange(), mgr.leasesProven()]).toEqual([false, true]);
+      await mgr.heartbeatOnce();
+      expect(mgr.mayChange()).toBe(true);
+
+      heartbeat.mockResolvedValue([0]);
+      await mgr.heartbeatOnce();
+      await mgr.heartbeatOnce();
+      expect(mgr.mayChange()).toBe(false);
+      expect([mgr.servesGuild('0'), mgr.servesGuild(String(1n << 22n))]).toEqual([true, false]);
+    });
+  });
+
+  describe('another shard count', () => {
+    const conflict = (seenAt: number) => new ShardCountConflictError(3, 2, new Date(seenAt));
+    const manager = (repo: ShardLeaseRepository) =>
+      new ShardLeaseManager({
+        repo,
+        logger: fakeLogger(),
+        instanceId: 'i1',
+        totalShards: 3,
+        sleep: noop,
+      });
+
+    it('is refused as soon as the bot that uses it shows a sign of life', async () => {
+      const claimAvailable = vi
+        .fn<() => Promise<number[]>>()
+        .mockRejectedValueOnce(conflict(1))
+        .mockRejectedValueOnce(conflict(1))
+        .mockRejectedValue(conflict(2));
+      await expect(manager(fakeRepo({ claimAvailable })).claimWithRetry()).rejects.toThrow(
+        /TOTAL_SHARDS is 3 here, but .* uses 2/,
+      );
+      expect(claimAvailable).toHaveBeenCalledTimes(3);
+    });
+
+    it('only delays the start when that bot is gone', async () => {
+      const claimAvailable = vi
+        .fn<() => Promise<number[]>>()
+        .mockRejectedValueOnce(conflict(1))
+        .mockRejectedValueOnce(conflict(1))
+        .mockResolvedValue([0, 1, 2]);
+      expect(await manager(fakeRepo({ claimAvailable })).claimWithRetry()).toEqual([0, 1, 2]);
     });
   });
 });

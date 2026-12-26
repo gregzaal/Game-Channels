@@ -25,6 +25,14 @@ export interface GamesService {
   /** Off also deletes the person's activity rows. Detection must forget them too. */
   setAutoAdd(who: Person, on: boolean): Promise<void>;
 
+  /**
+   * `/addgame` for everyone else: asks the admins for a channel. Nothing is made before one
+   * of them agrees.
+   */
+  ask(who: Person, game: { catalogueId: number; name: string }): Promise<AskResult>;
+  /** What would keep someone from asking for a game nobody has heard of. Null if nothing. */
+  cannotAsk(who: Person): Promise<Extract<AskResult, { result: 'off' | 'limit' | 'full' }> | null>;
+
   // -- What admins do ------------------------------------------------------------------------
 
   /**
@@ -38,7 +46,7 @@ export interface GamesService {
     onProgress?: (progress: Progress) => void;
   }): Promise<Progress>;
 
-  /** `/addgame`. The daily cap and the create mode don't apply. */
+  /** `/addgame` for an admin. The daily cap and the create mode don't apply. */
   addGame(input: AddGameInput): Promise<AddGameResult>;
   /**
    * Whether a game may take over an existing channel or role. To call before asking the
@@ -121,6 +129,24 @@ export type LeaveResult =
   /** Recorded, and finished by itself as soon as Discord allows it. */
   | { result: 'failed'; name: string; problem: Problem };
 
+export type AskResult =
+  /** `archived`: it is about bringing the channel back. `left`: more requests for now. */
+  | { result: 'sent' | 'archived'; left: number }
+  /** Someone else had asked already. */
+  | { result: 'joined' }
+  | { result: 'again' }
+  | { result: 'exists' | 'in'; game: GameRef }
+  /** The person is in it as soon as it exists. */
+  | { result: 'making' }
+  /** The admins said "Not now", to this person or to anyone. */
+  | { result: 'wait' | 'later'; until: Date }
+  | { result: 'never' }
+  | { result: 'limit'; until: Date }
+  /** Too many requests are open. */
+  | { result: 'full' }
+  /** The server was never switched on. */
+  | { result: 'off' };
+
 export interface ChooseResult {
   joined: GameRef[];
   left: { id: number; name: string }[];
@@ -148,13 +174,19 @@ export interface AddGameInput {
    */
   channelId?: string | null;
   roleId?: string | null;
-  /** Called once, when the channel is ready or can't be made. */
-  onDone?: (outcome: { ok: true; game: GameRef; members: number } | { ok: false }) => void;
+  /** The admin, whom a request for the game then says it was accepted by. */
+  byUserId?: string;
+  /** Called once, when the channel is ready or can't be made. `isIn` is about the admin. */
+  onDone?: (
+    outcome: { ok: true; game: GameRef; members: number; isIn: boolean } | { ok: false },
+  ) => void;
 }
 
 export type AddGameResult =
-  | { result: 'started'; gameId: number }
-  | { result: 'exists'; game: GameRef }
+  /** `restoring`: from the archive. */
+  | { result: 'started'; gameId: number; restoring: boolean }
+  /** `isIn` is about the admin. */
+  | { result: 'exists'; game: GameRef; isIn: boolean }
   | Exclude<ChannelCheck | RoleCheck, { result: 'ok' }>;
 
 /** `reason` is a sentence for the admin. */
@@ -188,6 +220,8 @@ export interface ServerStatus {
   creating: number;
   /** Open problems, newest first. For `/setup`, as there may be no updates channel. */
   problems: OpenProblem[];
+  /** Games that members asked for on cards that couldn't be posted. */
+  unpostedRequests: string[];
 }
 
 export interface OpenProblem {

@@ -39,6 +39,11 @@ export interface DetectorDeps {
   prefs: Pick<MemberPrefsRepository, 'setAutoAdd'>;
   logger: Logger;
   onWritten?: (rows: number, ms: number) => void;
+  /**
+   * False once another process may be looking after these servers. Only whoever writes a row
+   * announces it, so a row from here would keep that one from acting on it.
+   */
+  mayChange?: () => boolean;
   now?: () => Date;
 }
 
@@ -262,6 +267,7 @@ export class Detector {
   }
 
   private async writeNow(): Promise<void> {
+    if (this.deps.mayChange?.() === false) return;
     try {
       if (this.batch.size > 0) {
         const sent = [...this.batch].slice(0, MAX_PER_ROUND);

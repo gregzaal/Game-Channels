@@ -12,6 +12,8 @@ export interface MemberDirectoryDeps {
   send: (guildId: string, payload: unknown) => void;
   /** The servers that track only some roles, or just the given one if it does. */
   loadTrackedRoles: (guildId?: string) => Promise<Map<string, string[]>>;
+  /** False for a server on another process's shards, which looks after its settings. */
+  serves?: (guildId: string) => boolean;
   onLookup?: (members: number) => void;
   /** How long to collect people before asking Discord. */
   batchMs?: number;
@@ -93,7 +95,7 @@ export class MemberDirectory {
   /** Start before login, so that the first servers' roles are kept. */
   async start(): Promise<void> {
     for (const [guildId, roleIds] of await this.deps.loadTrackedRoles()) {
-      this.trackedRoles.set(guildId, roleIds);
+      if (this.serves(guildId)) this.trackedRoles.set(guildId, roleIds);
     }
   }
 
@@ -128,11 +130,20 @@ export class MemberDirectory {
     this.trackingListeners.add(listener);
   }
 
-  /** Reads which roles are tracked again, for one server or for all. */
+  private serves(guildId: string): boolean {
+    return this.deps.serves?.(guildId) ?? true;
+  }
+
+  /**
+   * Reads which roles are tracked again, for one server or for all. Every process hears of
+   * every change, and listeners delete what no longer counts, so servers of others are left
+   * alone.
+   */
   async refresh(guildId?: string): Promise<void> {
     const now = await this.deps.loadTrackedRoles(guildId);
     const affected = guildId ? [guildId] : new Set([...now.keys(), ...this.trackedRoles.keys()]);
     for (const each of affected) {
+      if (!this.serves(each)) continue;
       const before = this.trackedRoles.get(each) ?? [];
       const after = now.get(each) ?? [];
       if (after.length > 0) this.trackedRoles.set(each, after);

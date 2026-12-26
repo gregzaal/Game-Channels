@@ -77,17 +77,17 @@ const SHARD_HEADROOM_RATIO = 1.75;
 /**
  * Consecutive lease heartbeat failures before this is worth waking someone.
  *
- * The heartbeat runs every 10s against a 30s TTL, so two failures means 20s
- * since the row was last touched and one more failure loses the lease to a
- * booting peer. Alerting at two is the last moment the warning is still ahead
- * of the event rather than a description of it.
+ * The heartbeat runs every 5s against a 30s TTL, so four failures means 20s
+ * since the row was last touched, and changes have already stopped. Alerting then
+ * is the last moment the warning is still ahead of losing the lease rather than a
+ * description of it.
  */
-const HEARTBEAT_FAILURE_THRESHOLD = 2;
+const HEARTBEAT_FAILURE_THRESHOLD = 4;
 
 /**
  * How long since the last SUCCESSFUL beat before the heartbeat is presumed hung.
  *
- * Three and a half intervals, against a 30s lease TTL. A beat that never
+ * Just past the 30s lease TTL. A beat that never
  * settles is invisible to the failure counter, so this is the only test that
  * catches it.
  */
@@ -398,7 +398,7 @@ export function buildWatchChecks(deps: WatchCheckDeps): WatchCheck[] {
       severity: 'critical',
       audience: 'hosted',
       /**
-       * Two ticks, because two failed beats is a 20s transient. The 30s TTL is
+       * Two ticks, because four failed beats is a 20s transient. The 30s TTL is
        * already gone by the time a 60s watcher sees anything, so confirming
        * costs nothing you still had, and without it a blip costs a critical, a
        * withheld watchdog ping and a recovery message.

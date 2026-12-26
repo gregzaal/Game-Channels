@@ -74,10 +74,12 @@ export class Cards {
     if (!updatesChannelId) return false;
     const payload = card.payload as Record<string, unknown>;
     let messageId: string | undefined;
+    let found = false;
     if (payload['tried'] === updatesChannelId) {
-      const found = await discord.findMessage(guildId, updatesChannelId, mark);
-      if (!found.ok) return false;
-      messageId = found.value?.messageId;
+      const earlier = await discord.findMessage(guildId, updatesChannelId, mark);
+      if (!earlier.ok) return false;
+      messageId = earlier.value?.messageId;
+      found = messageId !== undefined;
     } else {
       await updates.savePayload(card.id, { ...payload, tried: updatesChannelId });
     }
@@ -87,6 +89,8 @@ export class Cards {
       ({ messageId } = sent.value);
     }
     await updates.setMessage(card.id, updatesChannelId, messageId);
+    // Something may have changed since it was sent.
+    if (found) await this.redraw({ ...card, channelId: updatesChannelId, messageId }, view);
     return true;
   }
 
@@ -128,25 +132,31 @@ export class Cards {
     );
   }
 
-  /** Posts open cards that never got a message, for example because no channel was set. */
+  /**
+   * Posts an open card that never got a message, for example because no channel was set. One
+   * in each turn, as long as it works.
+   */
   async postMissing(guildId: string): Promise<void> {
-    for (const card of await this.ctx.deps.updates.listOpen(guildId, 'problem')) {
-      await this.post(card);
+    const cards = await this.ctx.deps.updates.listOpen(guildId, 'problem');
+    const next = cards.find((card) => !card.messageId && problemOf(card).text);
+    if (next && (await this.post(next))) {
+      void this.ctx.run(guildId, 'missing problems', () => this.postMissing(guildId));
     }
   }
 
-  private async post(card: UpdateRow): Promise<void> {
-    if (card.messageId) return;
+  /** Returns whether it was posted now. */
+  private async post(card: UpdateRow): Promise<boolean> {
+    if (card.messageId) return false;
     const { updatesChannelId } = await this.ctx.settings(card.guildId);
     const problem = problemOf(card);
-    if (!updatesChannelId || !problem.text) return;
+    if (!updatesChannelId || !problem.text) return false;
     const view = problemView({ updateId: card.id, ...problem });
     const sent = await this.quietly(card.guildId, () =>
       this.ctx.deps.discord.sendMessage(card.guildId, updatesChannelId, view),
     );
-    if (sent?.ok) {
-      await this.ctx.deps.updates.setMessage(card.id, updatesChannelId, sent.value.messageId);
-    }
+    if (!sent?.ok) return false;
+    await this.ctx.deps.updates.setMessage(card.id, updatesChannelId, sent.value.messageId);
+    return true;
   }
 
   private async quietly<T extends { ok: boolean }>(

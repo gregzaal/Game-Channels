@@ -1,6 +1,7 @@
 /** What managing needs, so it can be built and tested before the games feature has it. */
 import type { GuildSettings } from '@game-channels/core';
 import type { MessageView } from '../../ui/components.js';
+import type { RequestInput } from '../../ui/views/requests.js';
 import type { DeleteNoticeInput, QuietReportInput } from '../../ui/views/updates.js';
 import type { GameRef, GamesService } from '../games/service.js';
 
@@ -67,10 +68,7 @@ export interface ManageService extends Pick<GamesService, 'resolveRemoved'> {
   ): Promise<{ result: 'undone' | 'too_late'; name: string }>;
 
   /** A suggestion card, by `updates.id`. */
-  suggestion(
-    guildId: string,
-    updateId: number,
-  ): Promise<{ name: string; week: number; open: boolean } | null>;
+  suggestion(guildId: string, updateId: number): Promise<(RequestInput & { open: boolean }) | null>;
   resolveSuggestion(
     guildId: string,
     updateId: number,
@@ -113,10 +111,34 @@ export interface ManageService extends Pick<GamesService, 'resolveRemoved'> {
 export type Done = { result: 'done' | 'already'; name: string } | Unknown;
 
 export type SuggestionResult =
-  | { result: 'started'; gameId: number; name: string }
-  | { result: 'later'; name: string; askAgainAt: number }
-  | { result: 'never'; name: string }
-  | { result: 'merged'; name: string; intoName: string }
+  | {
+      result: 'started';
+      gameId: number;
+      name: string;
+      /** How many people had asked for it. With any, it can't be undone. */
+      asked: number;
+      restored: boolean;
+      /** Set when the channel is there already. */
+      channelId?: string;
+    }
+  | {
+      result: 'later';
+      name: string;
+      askAgainAt: number;
+      /** Who asked, and how long each has to wait. */
+      refused: { userId: string; days: number }[];
+      /** This many players give it a channel by itself all the same. */
+      returnsAt: number | null;
+    }
+  | { result: 'never'; name: string; asked: number }
+  | {
+      result: 'merged';
+      name: string;
+      intoName: string;
+      intoId: number;
+      channelId: string;
+      asked: number;
+    }
   | { result: 'already_resolved' }
   | { result: 'failed'; name: string };
 

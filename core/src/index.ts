@@ -51,6 +51,7 @@ export * from './domain/quiet.js';
 export * from './domain/categories.js';
 export * from './domain/capacity.js';
 export * from './repositories/guildGames.js';
+export * from './repositories/gameRequests.js';
 export * from './repositories/memberships.js';
 export * from './repositories/operations.js';
 export * from './repositories/guildResources.js';

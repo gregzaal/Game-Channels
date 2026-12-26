@@ -15,7 +15,7 @@ const guild = (id: string, available = true) => ({
   memberCount: 5,
 });
 
-function setup(cached: ReturnType<typeof guild>[] = [], options: { everyShard?: boolean } = {}) {
+function setup(cached: ReturnType<typeof guild>[] = [], options: { proven?: boolean } = {}) {
   const state = { ready: false };
   const client = Object.assign(new EventEmitter(), {
     isReady: () => state.ready,
@@ -39,7 +39,7 @@ function setup(cached: ReturnType<typeof guild>[] = [], options: { everyShard?: 
     guilds: guilds as unknown as GuildRepository,
     presence: presence as unknown as GuildFleetPresenceRepository,
     logger: fakeLogger(),
-    holdsEveryShard: () => options.everyShard ?? true,
+    heldShards: () => ((options.proven ?? true) ? { owned: [0], total: 1 } : null),
     onGuildReady,
   });
   const ready = (): void => {
@@ -62,7 +62,10 @@ describe('registerGuildLifecycle', () => {
       ['3', 'start'],
     ]);
     // An unavailable server is still one the bot is in.
-    expect(h.presence.reconcilePresence).toHaveBeenCalledWith(['1', '2', '3']);
+    expect(h.presence.reconcilePresence).toHaveBeenCalledWith(['1', '2', '3'], {
+      owned: [0],
+      total: 1,
+    });
     h.dispose();
   });
 
@@ -97,8 +100,8 @@ describe('registerGuildLifecycle', () => {
     h.dispose();
   });
 
-  it('never decides a server is gone while other shards run elsewhere', async () => {
-    const h = setup([guild('1')], { everyShard: false });
+  it('never decides a server is gone without proof of what it holds', async () => {
+    const h = setup([guild('1')], { proven: false });
     h.ready();
     await vi.waitFor(() => expect(h.presence.markManyPresent).toHaveBeenCalled());
     expect(h.presence.reconcilePresence).not.toHaveBeenCalled();

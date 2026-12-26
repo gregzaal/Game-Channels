@@ -29,7 +29,7 @@ export async function setupHome(
   const { games, links, managing } = deps;
   const settings = parseGuildSettings((await deps.settings.ensure(guildId)).settings);
   const options = { plain: (await deps.plain?.()) ?? false };
-  const { state, missingPermissions, creating } = await games.status(guildId);
+  const { state, missingPermissions, creating, unpostedRequests } = await games.status(guildId);
   if (state === 'new') return setupStartView({ settings, links, missingPermissions }, options);
 
   const [active, ignored, directoryOff, space] = await Promise.all([
@@ -53,6 +53,7 @@ export async function setupHome(
       ignored,
       missingPermissions,
       creating,
+      unpostedRequests,
       directoryOff,
       managing,
       ...(open ? { open } : {}),

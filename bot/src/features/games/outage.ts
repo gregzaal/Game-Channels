@@ -1,5 +1,6 @@
 import { DiscordAPIError, HTTPError, RateLimitError } from 'discord.js';
 import { BackgroundHaltedError } from '../../runtime/backgroundGate.js';
+import { NotServingError } from '../../runtime/leaseGuard.js';
 
 /** Discord gave no complete answer about who is in a server. */
 export class LookupFailedError extends Error {
@@ -14,6 +15,7 @@ export function isOutage(err: unknown): boolean {
   if (err instanceof DiscordAPIError) return err.status >= 500 || err.status === 429;
   if (err instanceof HTTPError || err instanceof RateLimitError) return true;
   if (err instanceof BackgroundHaltedError || err instanceof LookupFailedError) return true;
+  if (err instanceof NotServingError) return true;
   if (!(err instanceof Error)) return false;
   const code = (err as { code?: unknown }).code;
   return (

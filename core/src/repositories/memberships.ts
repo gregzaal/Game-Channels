@@ -1,6 +1,8 @@
 import { and, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
 import {
+  gameRequests,
+  gameRequestWaits,
   guildGameMatches,
   guildGames,
   memberPrefs,
@@ -211,18 +213,25 @@ export class MembershipRepository {
   }
 
   /**
-   * Deletes who played and joined what, for someone who left the server. Their choice about
-   * automatic adding stays, so it holds if they return. So do the channels they still have to
-   * be taken off.
+   * Deletes who played, joined and asked for what, for someone who left the server. Their
+   * choice about automatic adding stays, so it holds if they return. So do the channels they
+   * still have to be taken off.
    */
   async forgetPerson(guildId: string, userId: string): Promise<void> {
     await this.db.transaction(async (tx) => {
-      const theirs = (table: typeof memberships | typeof playActivity) =>
-        and(eq(table.guildId, guildId), eq(table.userId, userId));
+      const theirs = (
+        table:
+          | typeof memberships
+          | typeof playActivity
+          | typeof gameRequests
+          | typeof gameRequestWaits,
+      ) => and(eq(table.guildId, guildId), eq(table.userId, userId));
       await tx
         .delete(memberships)
         .where(and(theirs(memberships), ne(memberships.state, 'leaving')));
       await tx.delete(playActivity).where(theirs(playActivity));
+      await tx.delete(gameRequests).where(theirs(gameRequests));
+      await tx.delete(gameRequestWaits).where(theirs(gameRequestWaits));
     });
   }
 

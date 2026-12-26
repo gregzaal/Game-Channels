@@ -60,12 +60,15 @@ export class OperationRepository {
     return row;
   }
 
-  /** Saves progress. A step that got this far has succeeded, so its attempts start over. */
+  /**
+   * Saves progress. A step that got this far has succeeded, so its attempts start over.
+   * Does nothing to an operation that has ended.
+   */
   async advance(id: string, step: string, payload: Record<string, unknown>): Promise<void> {
     await this.db
       .update(operations)
       .set({ step, payload, attempts: 0, lastError: null, updatedAt: new Date() })
-      .where(eq(operations.id, id));
+      .where(and(eq(operations.id, id), eq(operations.state, 'running')));
   }
 
   /** Saves what is known in the middle of a step. */
@@ -90,12 +93,13 @@ export class OperationRepository {
     return row?.attempts ?? 0;
   }
 
+  /** Ends it. False if it had ended already, for example through another process. */
   async finish(
     id: string,
     state: Exclude<OperationState, 'running'>,
     options: { payload?: Record<string, unknown>; error?: string } = {},
-  ): Promise<void> {
-    await this.db
+  ): Promise<boolean> {
+    const result = await this.db
       .update(operations)
       .set({
         state,
@@ -103,7 +107,8 @@ export class OperationRepository {
         ...(options.error === undefined ? {} : { lastError: options.error }),
         updatedAt: new Date(),
       })
-      .where(eq(operations.id, id));
+      .where(and(eq(operations.id, id), eq(operations.state, 'running')));
+    return (result.rowCount ?? 0) > 0;
   }
 
   /** States of the given operations, for counting how far a batch has come. */

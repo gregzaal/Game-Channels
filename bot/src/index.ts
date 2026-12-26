@@ -1,6 +1,7 @@
 import v8 from 'node:v8';
 import {
   ActivityRepository,
+  GameRequestRepository,
   AlertRepository,
   ConfigError,
   createDatabase,
@@ -20,6 +21,7 @@ import {
   RuntimeFlagsRepository,
   SettingsCache,
   shardCapFor,
+  ShardCountConflictError,
   ShardLeaseRepository,
   type Logger,
 } from '@game-channels/core';
@@ -49,7 +51,9 @@ import { DEFAULT_TASK_TIMEOUT_MS } from './runtime/guildQueue.js';
 import { PgIdentifyThrottler } from './runtime/identifyThrottler.js';
 import { runIdle } from './runtime/idle.js';
 import { InvalidRequestCounter } from './runtime/invalidRequests.js';
+import { guardChanges } from './runtime/leaseGuard.js';
 import { MetricsCollector, type GatewayLimits } from './runtime/metricsCollector.js';
+import { RequestBudget } from './runtime/requestBudget.js';
 import { ShardLeaseManager } from './runtime/shardLeaseManager.js';
 import { installShutdown, type ShutdownHandler } from './runtime/shutdown.js';
 import { buildWatchChecks } from './runtime/watchChecks.js';
@@ -138,7 +142,13 @@ async function main(): Promise<void> {
     report,
     onInvalid: () => late.metrics?.increment(METRICS.INVALID_REQUESTS),
   });
-  const makeRequest = backgroundGate.wrap(DefaultRestOptions.makeRequest);
+  const requestBudget = new RequestBudget(Math.min(config.expectedInstances, config.totalShards));
+  // Whether the shards are still held is looked at last, after every wait.
+  const makeRequest = backgroundGate.wrap(
+    requestBudget.wrap(
+      guardChanges(() => leaseManager.mayChange(), DefaultRestOptions.makeRequest),
+    ),
+  );
   /** For the one call made before there is a client. */
   const bootRest = new REST({ makeRequest }).setToken(config.discordToken);
 
@@ -229,10 +239,8 @@ async function main(): Promise<void> {
     fleetPresence: presenceRepo,
     config,
     gatewayPingMs,
-    leasesProven: () => leaseManager.leasesProven(),
-    holdsEveryShard: () =>
-      leaseManager.ownedShards.length >= config.totalShards && leaseManager.leasesProven(),
-    registersCommands: () => leaseManager.ownedShards.includes(0),
+    shards: leaseManager,
+    room: (guildId) => requestBudget.room(guildId),
     count: (metric, key, by) => late.metrics?.increment(metric, key, by),
     peak: (metric, value) => late.metrics?.observePeak(metric, value, config.instanceId),
     report,
@@ -241,6 +249,7 @@ async function main(): Promise<void> {
   const housekeeping = new Housekeeping({
     runs: new JobRunRepository(db),
     activity: new ActivityRepository(db),
+    requests: new GameRequestRepository(db),
     catalogue: app.catalogueRepo,
     instanceId: config.instanceId,
     logger,
@@ -396,6 +405,7 @@ async function main(): Promise<void> {
         ...app.diagnostics(),
         invalidRequests: { ...invalidRequests.stats },
         backgroundRequests: { ...backgroundGate.stats },
+        requestBudget: requestBudget.stats,
       };
     },
   });
@@ -524,6 +534,8 @@ function installProcessGuards(logger: Logger): void {
 main().catch((err: unknown) => {
   // A configuration mistake needs its message, not a stack trace.
   // eslint-disable-next-line no-console
-  console.error(err instanceof ConfigError ? err.message : err);
+  console.error(
+    err instanceof ConfigError || err instanceof ShardCountConflictError ? err.message : err,
+  );
   process.exit(1);
 });

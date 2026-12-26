@@ -4,6 +4,7 @@ import {
   parseGuildSettings,
   RUNTIME_FLAGS,
   type ActivityRepository,
+  type GameRequestRepository,
   type GuildGameRepository,
   type GuildResourceRepository,
   type GuildSettings,
@@ -32,6 +33,7 @@ export interface GamesDeps {
   operations: OperationRepository;
   resources: GuildResourceRepository;
   updates: UpdateRepository;
+  requests: GameRequestRepository;
   activity: Pick<ActivityRepository, 'countPlayers'>;
   settings: GuildSettingsReader;
   changeSettings: Pick<SettingsRepository, 'change'>;
@@ -46,6 +48,8 @@ export interface GamesDeps {
   ) => Promise<ReadonlyMap<string, MemberInfo | null>>;
   gate: CreationGate;
   dispatcher: Pick<GuildDispatcher, 'dispatch'>;
+  /** False once another process may be looking after this one's servers. */
+  mayChange?: () => boolean;
   /** Detection keeps the matches in memory. */
   onMatchesChanged: (guildId: string) => void;
   logger: Logger;

@@ -11,8 +11,11 @@ export interface GuildLifecycleDeps {
   guilds: GuildRepository;
   presence: GuildFleetPresenceRepository;
   logger: Logger;
-  /** Only an instance holding every shard may conclude that a server it can't see is gone. */
-  holdsEveryShard: () => boolean;
+  /**
+   * The shards this instance can prove it holds. A server on one of them that it can't see is
+   * gone, and nothing follows for any other. Null when it can't prove anything.
+   */
+  heldShards: () => { owned: readonly number[]; total: number } | null;
   /**
    * Called once a server's channels and roles are cached and its details have been written
    * to the database. This is where reconciling belongs. Must not throw.
@@ -97,8 +100,9 @@ export function registerGuildLifecycle(deps: GuildLifecycleDeps): () => void {
    */
   const sync = async (): Promise<void> => {
     const ids = [...client.guilds.cache.keys()];
-    const result = deps.holdsEveryShard()
-      ? await presence.reconcilePresence(ids)
+    const shards = deps.heldShards();
+    const result = shards
+      ? await presence.reconcilePresence(ids, shards)
       : await presence.markManyPresent(ids);
     const cleared = await guilds.clearBotRemovedFor(ids);
     if (result.added > 0 || result.removed > 0 || cleared > 0) {

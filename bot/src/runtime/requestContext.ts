@@ -6,7 +6,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  * Background is the default, so work nobody marked is the work that stops first when
  * Discord starts refusing requests (`backgroundGate.ts`).
  */
-const storage = new AsyncLocalStorage<'interactive' | 'background'>();
+const storage = new AsyncLocalStorage<'interactive' | 'background' | 'operator'>();
 
 /** Runs `fn` as the answer to an interaction. Its requests are never held back. */
 export function runInteractive<T>(fn: () => T): T {
@@ -19,6 +19,15 @@ export function runInteractive<T>(fn: () => T): T {
  */
 export function runBackground<T>(fn: () => T): T {
   return storage.run('background', fn);
+}
+
+/** Runs `fn` as a message to whoever runs the bot, which a lost shard must not hold back. */
+export function runForOperator<T>(fn: () => T): T {
+  return storage.run('operator', fn);
+}
+
+export function isOperator(): boolean {
+  return storage.getStore() === 'operator';
 }
 
 export function isInteractive(): boolean {

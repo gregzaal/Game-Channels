@@ -286,9 +286,9 @@ describe('buildWatchChecks', () => {
     });
 
     it('tolerates a single failed beat and fires on the second', async () => {
-      const one = deps({ heartbeat: () => ({ lastOkAt: clock.now, consecutiveFailures: 1 }) });
+      const one = deps({ heartbeat: () => ({ lastOkAt: clock.now, consecutiveFailures: 3 }) });
       expect(await find(one, 'shard.heartbeat').run()).toEqual([]);
-      const two = deps({ heartbeat: () => ({ lastOkAt: clock.now, consecutiveFailures: 2 }) });
+      const two = deps({ heartbeat: () => ({ lastOkAt: clock.now, consecutiveFailures: 4 }) });
       expect(await find(two, 'shard.heartbeat').run()).toHaveLength(1);
     });
 

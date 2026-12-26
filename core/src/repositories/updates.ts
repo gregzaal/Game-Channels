@@ -1,6 +1,6 @@
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { Database } from '../db/client.js';
-import { updates } from '../db/schema.js';
+import { guildGameMatches, updates } from '../db/schema.js';
 import type { UpdateKind, UpdateState } from '../domain/gameTypes.js';
 
 export type UpdateRow = typeof updates.$inferSelect;
@@ -102,6 +102,28 @@ export class UpdateRepository {
       .orderBy(desc(updates.id))
       .limit(1);
     return row;
+  }
+
+  /** Cards that asked for a game's channel and are to say that it is there now. */
+  async awaitingChannel(guildId: string, guildGameId: number): Promise<UpdateRow[]> {
+    const names = this.db
+      .select({ id: guildGameMatches.gameId })
+      .from(guildGameMatches)
+      .where(
+        and(eq(guildGameMatches.guildId, guildId), eq(guildGameMatches.guildGameId, guildGameId)),
+      );
+    return this.db
+      .select()
+      .from(updates)
+      .where(
+        and(
+          eq(updates.guildId, guildId),
+          eq(updates.kind, 'create'),
+          inArray(updates.gameId, names),
+          sql`(state = 'open' OR (state = 'accepted' AND payload @> '{"pending": true}'::jsonb))`,
+        ),
+      )
+      .orderBy(updates.id);
   }
 
   async savePayload(id: number, payload: Record<string, unknown>): Promise<void> {

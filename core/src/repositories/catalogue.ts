@@ -286,6 +286,8 @@ export class CatalogueRepository {
            AND g.created_at < ${before.toISOString()}::timestamptz
            AND NOT EXISTS (SELECT 1 FROM guild_game_matches m WHERE m.game_id = g.id)
            AND NOT EXISTS (SELECT 1 FROM updates u WHERE u.game_id = g.id AND u.state = 'open')
+           AND NOT EXISTS (SELECT 1 FROM game_requests r WHERE r.game_id = g.id)
+           AND NOT EXISTS (SELECT 1 FROM game_request_waits w WHERE w.game_id = g.id)
            AND g.id NOT IN (SELECT game_id FROM play_activity)
       `);
       const deleted = result.rowCount ?? 0;
@@ -464,7 +466,21 @@ async function absorbIfNameless(tx: Tx, from: number, to: number): Promise<void>
     ON CONFLICT (guild_id, game_id, user_id) DO UPDATE
       SET last_seen_on = greatest(play_activity.last_seen_on, excluded.last_seen_on)`);
   await tx.execute(sql`DELETE FROM play_activity WHERE game_id = ${from}`);
-  await tx.execute(sql`UPDATE updates SET game_id = ${to} WHERE game_id = ${from}`);
+  // The card of a game is found by its subject, and only one may be open.
+  await tx.execute(sql`
+    UPDATE updates u SET game_id = ${to}, subject = CASE
+        WHEN u.subject = ${`game:${from}`} AND NOT (u.state = 'open' AND EXISTS (
+          SELECT 1 FROM updates o WHERE o.guild_id = u.guild_id AND o.kind = u.kind
+             AND o.subject = ${`game:${to}`} AND o.state = 'open'))
+        THEN ${`game:${to}`} ELSE u.subject END
+     WHERE u.game_id = ${from}`);
+  await tx.execute(sql`UPDATE game_requests SET game_id = ${to} WHERE game_id = ${from}`);
+  await tx.execute(sql`
+    INSERT INTO game_request_waits (guild_id, game_id, user_id, refusals, until, was_until)
+    SELECT guild_id, ${to}::bigint, user_id, refusals, until, was_until
+      FROM game_request_waits WHERE game_id = ${from}
+    ON CONFLICT DO NOTHING`);
+  await tx.execute(sql`DELETE FROM game_request_waits WHERE game_id = ${from}`);
   await tx.update(gameAppIds).set({ gameId: to }).where(eq(gameAppIds.gameId, from));
   await tx.delete(games).where(eq(games.id, from));
 }

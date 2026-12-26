@@ -1,6 +1,8 @@
 import {
   CatalogueRepository,
+  cleanGameName,
   compareSortKeys,
+  GameRequestRepository,
   gameSortKey,
   GuildGameRepository,
   GuildResourceRepository,
@@ -44,6 +46,7 @@ import { Reconciler, type ReconcileReason } from './reconciler.js';
 import type {
   AddGameInput,
   AddGameResult,
+  AskResult,
   ChannelCheck,
   ChooseResult,
   GameRef,
@@ -62,7 +65,7 @@ import type {
   Space,
 } from './service.js';
 import { ChangeAccess, RoleBudget, RoleWork } from './roles.js';
-import { Suggestions } from './suggestions.js';
+import { Suggestions, type Made, type MakeInput } from './suggestions.js';
 import { Threads } from './threads.js';
 import { Welcome } from './welcome.js';
 
@@ -78,7 +81,7 @@ export { subjects } from './cards.js';
 
 export type CreateGamesDeps = Omit<
   GamesDeps,
-  'games' | 'memberships' | 'operations' | 'resources' | 'updates'
+  'games' | 'memberships' | 'operations' | 'resources' | 'updates' | 'requests'
 > & {
   db: Database;
   /** Servers this process is connected to. */
@@ -104,6 +107,7 @@ export function createGames({ db, guildIds, onOperation, ...deps }: CreateGamesD
       operations: new OperationRepository(db),
       resources: new GuildResourceRepository(db),
       updates: new UpdateRepository(db),
+      requests: new GameRequestRepository(db),
     },
     {
       guildIds,
@@ -196,7 +200,10 @@ export class Games implements GamesService, ManageService {
   private readonly purge: Purge;
   private readonly manager: Manager;
   private readonly runs = new Set<SwitchOnRun>();
-  private readonly waitingFor = new Map<number, NonNullable<AddGameInput['onDone']>[]>();
+  private readonly waitingFor = new Map<
+    number,
+    { onDone: NonNullable<AddGameInput['onDone']>; userId: string | undefined }[]
+  >();
 
   constructor(deps: GamesDeps, { guildIds, catalogue, onOperation }: GamesOptions) {
     const ctx = new GamesContext(deps);
@@ -226,7 +233,16 @@ export class Games implements GamesService, ManageService {
     );
     this.players = players;
     this.budget = budget;
-    this.suggestions = new Suggestions(ctx, cards, lifecycle, players);
+    this.suggestions = new Suggestions({
+      ctx,
+      cards,
+      lifecycle,
+      players,
+      make: (input) => this.make(input),
+      mergeArchived: async ({ guildId, id, state }, into) =>
+        state === 'archived' &&
+        (await this.manager.merge(guildId, id, into.id, 'archive')).result === 'merged',
+    });
     players.suggestions = this.suggestions;
     this.quiet = new Quiet(ctx, engine, cards, lifecycle, players);
     this.purge = new Purge({ ctx, engine, cards, permissions, archives });
@@ -257,6 +273,7 @@ export class Games implements GamesService, ManageService {
       guildIds,
       chores: [
         { name: 'suggestions', when: 'always', run: (id) => suggestions.postMissing(id) },
+        { name: 'who asked', when: daily, run: (id) => suggestions.forgetGone(id) },
         { name: 'games that return', when: daily, run: (id) => players.lookForReturns(id) },
         { name: 'quiet report', when: 'always', run: (id) => quiet.resume(id) },
         { name: 'quiet games', when: daily, run: (id) => quiet.daily(id) },
@@ -278,6 +295,7 @@ export class Games implements GamesService, ManageService {
       threads,
       players,
       welcome,
+      suggestions,
       onGone,
     });
     engine.register('create', making);
@@ -300,6 +318,7 @@ export class Games implements GamesService, ManageService {
       threads,
       players,
       lifecycle,
+      suggestions,
       onGone,
     };
     const archive = new ArchiveChannel(moving);
@@ -377,6 +396,9 @@ export class Games implements GamesService, ManageService {
 
   /** For `MemberDirectory.onLeft`. */
   onMemberLeft(guildId: string, userId: string): void {
+    void this.ctx.run(guildId, 'requests of someone who left', () =>
+      this.suggestions.someoneLeft(guildId, userId),
+    );
     this.reconciler.memberLeft(guildId, userId);
   }
 
@@ -464,6 +486,30 @@ export class Games implements GamesService, ManageService {
     }
     const problem = failure === 'thrown' ? 'discord' : problemOf(failure);
     return { result: 'failed', name: game.name, problem };
+  }
+
+  async ask(
+    who: Person,
+    { catalogueId, name }: { catalogueId: number; name: string },
+  ): Promise<AskResult> {
+    const { games, memberships } = this.ctx.deps;
+    const { guildId, userId } = who;
+    this.ctx.isHere(guildId, userId);
+    if (!(await this.ctx.settings(guildId)).switchedOnAt) return { result: 'off' };
+    const clean = cleanGameName(name) ?? `Game ${catalogueId}`;
+    const asked = await this.suggestions.ask(who, catalogueId, clean);
+    if (asked !== 'has_channel') return asked;
+    const game = (await games.matching(guildId, catalogueId))!;
+    const mine = await memberships.get(guildId, userId, game.id);
+    const isIn = mine?.state === 'joined' || mine?.state === 'joining';
+    if (game.state === 'active') return { result: isIn ? 'in' : 'exists', game: refOf(game) };
+    if (!isIn) await memberships.set(guildId, game.id, [userId], 'joining', 'self');
+    return { result: 'making' };
+  }
+
+  async cannotAsk({ guildId, userId }: Person): ReturnType<GamesService['cannotAsk']> {
+    if (!(await this.ctx.settings(guildId)).switchedOnAt) return { result: 'off' };
+    return (await this.ctx.deps.requests.limitOf(guildId, userId, this.ctx.now())) ?? null;
   }
 
   async leave(who: Person, gameId: number): Promise<LeaveResult> {
@@ -678,11 +724,17 @@ export class Games implements GamesService, ManageService {
   }
 
   async addGame(input: AddGameInput): Promise<AddGameResult> {
-    const { games } = this.ctx.deps;
-    const { guildId, catalogueId, channelId, roleId, onDone } = input;
+    const { games, memberships } = this.ctx.deps;
+    const { guildId, catalogueId, channelId, roleId, byUserId, onDone } = input;
     const existing = await games.matching(guildId, catalogueId);
-    if (existing && ['active', 'archived', 'archiving', 'restoring'].includes(existing.state)) {
-      return { result: 'exists', game: refOf(existing) };
+    const archived = existing?.state === 'archived' || existing?.state === 'archiving';
+    if (
+      existing &&
+      (['active', 'restoring'].includes(existing.state) || (archived && (channelId || roleId)))
+    ) {
+      const mine = byUserId && (await memberships.get(guildId, byUserId, existing.id));
+      const isIn = mine ? ['joining', 'joined'].includes(mine.state) : false;
+      return { result: 'exists', game: refOf(existing), isIn };
     }
     if (roleId) {
       const check = await this.checkRole(guildId, roleId);
@@ -701,40 +753,67 @@ export class Games implements GamesService, ManageService {
       const old = (await games.list(guildId, ['removed'])).find((g) => g.channelId === channelId);
       if (old && old.id !== existing?.id) await games.update(old.id, WITHOUT_CHANNEL);
     }
-    if (existing?.state === 'removed' && existing.archivedAt && !channelId && placeOf(existing)) {
-      // Its archive is still there, and nobody else has touched it.
-      await games.update(existing.id, { state: 'archived' });
-      this.ctx.deps.onMatchesChanged(guildId);
-      await this.manager.restore(guildId, existing.id);
-      onDone?.({ ok: true, game: refOf(existing), members: 0 });
-      return { result: 'started', gameId: existing.id };
-    }
-    let game = existing;
-    if (!game) {
-      const source = channelId ? 'adopted' : 'manual';
-      ({ game } = await this.players.create({
-        guildId,
-        catalogueId,
-        name: input.name,
-        source,
-        payload,
-      }));
-    } else if (game.state !== 'creating') {
-      const card = await this.ctx.deps.updates.findOpen(guildId, 'problem', subjects.game(game.id));
-      if (card) await this.cards.close(card, 'accepted', null, 'It is getting a channel.');
-      if (channelId) await games.update(game.id, WITHOUT_CHANNEL);
-      const now = channelId ? { ...game, channelId: null } : game;
-      await this.players.restart(now, `added:${this.ctx.now().toISOString()}`, payload);
-      this.ctx.deps.onMatchesChanged(guildId);
-    } else if (channelId || roleId) {
-      if (!(await this.useInstead(game, payload))) {
-        const reason = `I am making a channel for **${mdName(game.name)}** right now. Try again in a minute.`;
+    if (existing?.state === 'creating' && (channelId || roleId)) {
+      if (!(await this.useInstead(existing, payload))) {
+        const reason = `I am making a channel for **${mdName(existing.name)}** right now. Try again in a minute.`;
         return { result: 'channel_protected', reason };
       }
     }
-    await this.suggestions.settled(guildId, catalogueId);
-    if (onDone) this.waitingFor.set(game.id, [...(this.waitingFor.get(game.id) ?? []), onDone]);
-    return { result: 'started', gameId: game.id };
+    const source = channelId ? 'adopted' : 'manual';
+    const { game, how } = await this.make(
+      { guildId, catalogueId, name: input.name, source },
+      payload,
+    );
+    const restoring = how === 'restoring';
+    await this.suggestions.settled(guildId, catalogueId, {
+      restored: restoring,
+      ...(byUserId ? { userId: byUserId } : {}),
+    });
+    if (onDone) {
+      const waiting = { onDone, userId: byUserId };
+      this.waitingFor.set(game.id, [...(this.waitingFor.get(game.id) ?? []), waiting]);
+    }
+    return { result: 'started', gameId: game.id, restoring };
+  }
+
+  /** Gives a game a channel, whatever became of it before. */
+  private async make(
+    { guildId, catalogueId, name, source }: MakeInput,
+    payload: { adoptChannelId?: string; adoptRoleId?: string } = {},
+  ): Promise<Made> {
+    const { games, updates, onMatchesChanged } = this.ctx.deps;
+    const existing = await games.matching(guildId, catalogueId);
+    if (!existing) {
+      const { game } = await this.players.create({ guildId, catalogueId, name, source, payload });
+      return { game, how: 'making' };
+    }
+    const adopts = payload.adoptChannelId !== undefined;
+    switch (existing.state) {
+      case 'active':
+        return { game: existing, how: 'ready' };
+      case 'creating':
+        return { game: existing, how: 'making' };
+      case 'restoring':
+        return { game: existing, how: 'restoring' };
+      case 'removed':
+        if (!existing.archivedAt || adopts || !placeOf(existing)) break;
+        // Its archive is still there, and nobody else has touched it.
+        await games.update(existing.id, { state: 'archived' });
+        onMatchesChanged(guildId);
+        await this.manager.restore(guildId, existing.id);
+        return { game: existing, how: 'restoring' };
+      case 'archived':
+      case 'archiving':
+        await this.manager.restore(guildId, existing.id);
+        return { game: existing, how: 'restoring' };
+    }
+    const card = await updates.findOpen(guildId, 'problem', subjects.game(existing.id));
+    if (card) await this.cards.close(card, 'accepted', null, 'It is getting a channel.');
+    if (adopts) await games.update(existing.id, WITHOUT_CHANNEL);
+    const now = adopts ? { ...existing, channelId: null } : existing;
+    await this.players.restart(now, `added:${this.ctx.now().toISOString()}`, payload);
+    onMatchesChanged(guildId);
+    return { game: existing, how: 'making' };
   }
 
   /** Has a game that has no channel yet use an existing channel or role. */
@@ -757,7 +836,7 @@ export class Games implements GamesService, ManageService {
 
   async checkChannel(guildId: string, channelId: string): Promise<ChannelCheck> {
     const { discord, games, resources } = this.ctx.deps;
-    const channel = discord.cachedChannels(guildId)?.find((c) => c.id === channelId);
+    const channel = discord.cachedChannel(guildId, channelId);
     const special = discord.specialChannels(guildId);
     if (channel?.kind !== 'text' || channel.hidden || !special) {
       return { result: 'channel_unusable' };
@@ -952,8 +1031,8 @@ export class Games implements GamesService, ManageService {
   /** Tells whoever started it in this process. After a restart nobody is waiting. */
   private finished(op: OperationRow, ok: boolean): void {
     const gameId = op.guildGameId;
-    if (op.kind !== 'create' || gameId === null) return;
-    for (const run of this.runs) {
+    if ((op.kind !== 'create' && op.kind !== 'restore') || gameId === null) return;
+    for (const run of op.kind === 'create' ? this.runs : []) {
       if (!run.gameIds.has(gameId)) continue;
       run.finished.add(gameId);
       if (!ok) run.failed.add(gameId);
@@ -967,16 +1046,20 @@ export class Games implements GamesService, ManageService {
     const waiting = this.waitingFor.get(gameId);
     if (!waiting) return;
     this.waitingFor.delete(gameId);
+    const { memberships } = this.ctx.deps;
     void this.ctx
       .track(this.game(op.guildId, gameId))
-      .then((game) => {
+      .then(async (game) => {
         const channelId = game?.channelId;
-        for (const done of waiting) {
-          if (!ok || !game || !channelId) done({ ok: false });
-          else {
-            const { id, name, members } = game;
-            done({ ok: true, game: { id, name, channelId }, members });
+        for (const { onDone, userId } of waiting) {
+          if (!ok || !game || !channelId) {
+            onDone({ ok: false });
+            continue;
           }
+          const { id, name, members } = game;
+          const mine = userId && (await memberships.get(op.guildId, userId, id));
+          const isIn = mine ? mine.state === 'joined' : false;
+          onDone({ ok: true, game: { id, name, channelId }, members, isIn });
         }
       })
       .catch((err: unknown) => {
@@ -1005,6 +1088,7 @@ export class Games implements GamesService, ManageService {
         subject: u.subject,
         ...cardProblem(u),
       })),
+      unpostedRequests: await this.suggestions.unposted(guildId),
     };
   }
 

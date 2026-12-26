@@ -88,15 +88,19 @@ export class Players {
     const added = await this.ctx.deps.memberships.addNew(guildId, game.id, people, 'auto');
     if (added.length === 0) return;
     this.welcome.add(game, added);
-    if (state === 'active') {
-      const result = await this.access.sync(game).catch((err: unknown) => {
-        this.ctx.deps.logger.warn({ err, guildId, gameId: game.id }, 'could not add players yet');
-        return undefined;
-      });
-      if (!result?.ok || result.more) this.onUnfinished(guildId, !result?.ok);
-      await this.budget.afterJoin(game);
-    }
+    if (state === 'active') await this.settleNow(game);
     this.ctx.changed(guildId);
+  }
+
+  /** Lets in whoever is recorded, a few now and the rest in turns of their own. */
+  async settleNow(game: GuildGameRow): Promise<void> {
+    const { guildId, id: gameId } = game;
+    const result = await this.access.sync(game).catch((err: unknown) => {
+      this.ctx.deps.logger.warn({ err, guildId, gameId }, 'could not add players yet');
+      return undefined;
+    });
+    if (!result?.ok || result.more) this.onUnfinished(guildId, !result?.ok);
+    await this.budget.afterJoin(game);
   }
 
   private async thatFit(game: GuildGameRow, people: string[]): Promise<string[]> {
@@ -170,6 +174,8 @@ export class Players {
   async comeBack(game: GuildGameRow): Promise<void> {
     const { games } = this.ctx.deps;
     const { guildId, state } = game;
+    // An admin answered a request for it with "Never".
+    if (await this.ctx.deps.requests.isRefusedForGood(guildId, game.id)) return;
     const now = this.ctx.now();
     const week = (await games.weeklyPlayers(guildId, now)).get(game.id) ?? 0;
     const { action } = decideThreshold({

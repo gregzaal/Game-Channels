@@ -26,6 +26,7 @@ import type { PermissionCheck } from './permissions.js';
 import type { PlacedPlan, Placement } from './placement.js';
 import type { Players } from './players.js';
 import { roleProgressSchema, type RoleBudget, type RoleWork } from './roles.js';
+import type { Suggestions } from './suggestions.js';
 import type { Threads } from './threads.js';
 import type { Welcome } from './welcome.js';
 
@@ -74,14 +75,15 @@ export interface CreateDeps {
   threads: Threads;
   players: Players;
   welcome: Welcome;
+  suggestions: Suggestions;
   /** The channel turned out to be deleted. */
   onGone: (game: GuildGameRow) => Promise<void>;
 }
 
 /**
  * Makes a game's channel: `prepare`, `category` (once per step of the plan), `channel`,
- * `holders` or `promote` for a game with a role, `members`, `activate`, `intro`, `sort`. In a
- * server without room, `thread` takes the place of `category` and `channel`.
+ * `holders` or `promote` for a game with a role, `members`, `activate`, `intro`, `ready` for
+ * those who asked for it, `sort`. In a server without room, `thread` takes the place of `category` and `channel`.
  *
  * The create request already carries the full permissions, so the channel is private from
  * the start. Everything that creates something saves `tried` first and, when it finds that
@@ -99,6 +101,10 @@ export class CreateChannel implements OperationRunner {
     if (!game) return { kind: 'cancelled', reason: 'the game is gone' };
     const payload = payloadSchema.parse(op.payload);
     if (op.step === 'intro') return this.intro(op, game, payload);
+    if (op.step === 'ready') {
+      if (game.state === 'active') await this.d.suggestions.ready(game, false);
+      return next('sort', payload);
+    }
     if (op.step === 'sort') return this.sort(op, game, payload);
     const moving = op.kind === 'thread_to_channel';
     // Stopped between saving `active` and saving the next step.
@@ -264,7 +270,7 @@ export class CreateChannel implements OperationRunner {
     payload: Payload,
   ): Promise<StepResult> {
     const { ctx, threads, welcome, cards } = this.d;
-    const { discord, games, memberships, operations } = ctx.deps;
+    const { discord, games, memberships, operations, requests } = ctx.deps;
     const { guildId } = game;
     if (game.threadId && !game.channelId) return next('members', payload);
     const home = await threads.home(guildId);
@@ -272,6 +278,7 @@ export class CreateChannel implements OperationRunner {
     const opened = await threads.open(guildId, home);
     if (!opened.ok) return this.refused(payload, opened.failure);
 
+    await requests.addAsked(guildId, game.id);
     const added = await memberships.addNew(guildId, game.id, await this.eligible(game), 'auto');
     welcome.add(game, added);
     const name = game.name.slice(0, THREAD_NAME);
@@ -331,6 +338,7 @@ export class CreateChannel implements OperationRunner {
     // From the thread they are in, everyone needs a way into the channel.
     if (game.accessMode === 'thread') await memberships.reopen(game.id);
     // Who gets in, saved before Discord hears of it.
+    await ctx.deps.requests.addAsked(guildId, game.id);
     const { limits } = await ctx.policy();
     const allowed = await this.eligible(game);
     const waiting = async (): Promise<string[]> =>
@@ -496,6 +504,7 @@ export class CreateChannel implements OperationRunner {
       onIt.filter((id) => people.get(id)?.bot === false),
       'found',
     );
+    await ctx.deps.requests.addAsked(guildId, game.id);
     await memberships.addNew(guildId, game.id, eligible, 'auto');
     const inIt = new Set(
       (await memberships.ofGame(game.id)).filter((r) => r.state !== 'left').map((r) => r.userId),
@@ -531,6 +540,8 @@ export class CreateChannel implements OperationRunner {
     payload: Payload,
   ): Promise<StepResult> {
     const { ctx } = this.d;
+    // Also for a channel that was there already, and for who asked in the meantime.
+    if (op.kind === 'create') await ctx.deps.requests.addAsked(game.guildId, game.id);
     const rows = await ctx.deps.memberships.ofGame(game.id);
     const waits = (r: { state: string }) => r.state === 'joining' || r.state === 'leaving';
     if (!payload.full && rows.some(waits)) return next('members', payload);
@@ -578,9 +589,10 @@ export class CreateChannel implements OperationRunner {
     const { guildId } = game;
     const place = placeOf(game);
     if (!place) return { kind: 'done' };
+    const after = op.kind === 'create' ? 'ready' : 'sort';
     if (payload.tried) {
       const found = await discord.findMessage(guildId, place, markOf(ids.leave.ask(game.id)));
-      if (!found.ok || found.value) return next('sort', payload);
+      if (!found.ok || found.value) return next(after, payload);
     } else {
       await operations.savePayload(op.id, { ...payload, tried: true });
     }
@@ -590,7 +602,7 @@ export class CreateChannel implements OperationRunner {
     if (!sent.ok) {
       logger.warn({ guildId, gameId: game.id, failure: sent.failure }, 'no introduction posted');
     }
-    return next('sort', payload);
+    return next(after, payload);
   }
 
   private async sort(op: OperationRow, game: GuildGameRow, payload: Payload): Promise<StepResult> {

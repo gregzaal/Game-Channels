@@ -1,5 +1,6 @@
 import type { Logger } from '@game-channels/core';
 import { BackgroundHaltedError } from './backgroundGate.js';
+import { NotServingError } from './leaseGuard.js';
 import { CircuitBreaker, type CircuitBreakerOptions } from './circuitBreaker.js';
 
 export type Task<T> = () => Promise<T>;
@@ -250,7 +251,8 @@ export class GuildQueue {
       task.resolve(result);
     } catch (err) {
       // A stop across the whole process says nothing about this guild.
-      if (!(err instanceof BackgroundHaltedError)) this.breaker.onFailure();
+      if (!(err instanceof BackgroundHaltedError || err instanceof NotServingError))
+        this.breaker.onFailure();
       this.inFlight = 0;
       this.current = null;
       this.logger.error(

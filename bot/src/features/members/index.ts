@@ -1,5 +1,5 @@
 /** `/games`, `/join` and `/leave`, and the Leave button inside a game's channel. */
-import { searchByName, type Found } from '@game-channels/core';
+import { cleanGameName, searchByName, type Found } from '@game-channels/core';
 import {
   InteractionContextType,
   SlashCommandBuilder,
@@ -11,17 +11,22 @@ import type { RepliableInteraction } from '../../interactions/responder.js';
 import { message, text, type MessageView } from '../../ui/components.js';
 import { databaseId, OUT_OF_DATE } from '../../ui/modals/shared.js';
 import { plainName } from '../../ui/text.js';
+import { noGameView } from '../../ui/views/requests.js';
 import { joinResultView, leaveAskView, leaveResultView } from '../../ui/views/members.js';
 import { loadMyGames } from '../directory/handlers.js';
 import type { GamesService, GameSummary, Person } from '../games/service.js';
+import { ADD_GAME_RULE, type CardPermissions } from '../manage/permissions.js';
 
 export interface MembersDeps {
   service: Pick<GamesService, 'join' | 'leave' | 'games' | 'game' | 'myGames' | 'onChanged'>;
+  /** Who may create a channel, for what `/join` says about a game without one. */
+  permissions: Pick<CardPermissions, 'allows'>;
   directoryChannelId: (guildId: string) => Promise<string | undefined>;
   privacyUrl: string;
   now?: () => number;
 }
 
+const GONE = 'That game is not here any more.';
 const SUGGESTIONS = 25;
 const KEEP_MS = 30_000;
 const MAX_KEPT = 500;
@@ -150,15 +155,16 @@ export function memberFeatures(deps: MembersDeps): { features: Feature[]; stop: 
           if (game) {
             return respond.reply(joinResultView(await service.join(person(ctx), game.id)));
           }
-          if (all.length === 0) return respond.reply(say('There are no games to join yet.'));
-          const close = searchByName(typed, all, (g) => g.name).length > 0;
-          await respond.reply(
-            say(
-              close
-                ? 'More than one game fits that. Pick one from the list that appears as you type.'
-                : 'No game here has that name. Pick one from the list that appears as you type.',
-            ),
-          );
+          if (searchByName(typed, all, (g) => g.name).length > 0) {
+            return respond.reply(
+              say('More than one game fits that. Pick one from the list that appears as you type.'),
+            );
+          }
+          // Picked from the list, and gone since.
+          if (/^id:\d+$/.test(typed)) return respond.reply(say(GONE));
+          if (!cleanGameName(typed)) return respond.reply(say('Enter the name of a game.'));
+          const isAdmin = await deps.permissions.allows(interaction, guildId, ADD_GAME_RULE);
+          await respond.reply(noGameView(typed, isAdmin));
         },
       },
       {

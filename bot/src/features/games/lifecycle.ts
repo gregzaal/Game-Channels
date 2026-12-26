@@ -27,6 +27,7 @@ import type { OperationEngine, OperationRunner, StepResult } from './engine.js';
 import type { PermissionCheck } from './permissions.js';
 import type { Placement } from './placement.js';
 import type { Players } from './players.js';
+import type { Suggestions } from './suggestions.js';
 import { roleProgressSchema, type RoleWork } from './roles.js';
 import type { Threads } from './threads.js';
 
@@ -149,6 +150,7 @@ export interface LifecycleDeps {
   threads: Threads;
   players: Players;
   lifecycle: Lifecycle;
+  suggestions: Suggestions;
   onGone: (game: GuildGameRow) => Promise<void>;
 }
 
@@ -254,7 +256,8 @@ export class ArchiveChannel extends Mover {
     const game = await this.gameOf(op);
     if (!game) return { kind: 'cancelled', reason: 'the game is gone' };
     const payload = archiveSchema.parse(op.payload);
-    if (op.step === 'after' && game.state === 'archived') return this.after(game, payload);
+    // Also when it stopped between saving `archived` and saving the next step.
+    if (game.state === 'archived') return this.after(game, payload);
     if (game.state !== 'archiving') return { kind: 'cancelled', reason: `it is ${game.state}` };
     const wait = await this.notReady(op.guildId);
     if (wait) return wait;
@@ -501,14 +504,23 @@ const restoreSchema = roomSchema.extend({
 });
 type RestorePayload = z.output<typeof restoreSchema>;
 
-/** `restore`: `open`, `room`, `move`, `after`. People can write again before it moves. */
+/**
+ * `restore`: `open`, `room`, `move`, `after`, and `asked` and `ready` for those who asked for
+ * it. People can write again before it moves.
+ */
 export class RestoreChannel extends Mover {
   async run(op: OperationRow): Promise<StepResult> {
     const { ctx, access, placement, threads } = this.d;
     const game = await this.gameOf(op);
     if (!game) return { kind: 'cancelled', reason: 'the game is gone' };
     const payload = restoreSchema.parse(op.payload);
-    if (op.step === 'after' && game.state === 'active') return this.after(game, payload);
+    if (op.step === 'asked' && game.state === 'active') return this.asked(game, payload);
+    if (op.step === 'ready') {
+      if (game.state === 'active') await this.d.suggestions.ready(game, true);
+      return { kind: 'done' };
+    }
+    // Also when it stopped between saving `active` and saving the next step.
+    if (game.state === 'active') return this.after(game, payload);
     if (game.state !== 'restoring') return { kind: 'cancelled', reason: `it is ${game.state}` };
     const wait = await this.notReady(op.guildId);
     if (wait) return wait;
@@ -521,6 +533,7 @@ export class RestoreChannel extends Mover {
 
     switch (op.step) {
       case 'open': {
+        await ctx.deps.requests.addAsked(op.guildId, game.id);
         if (game.accessMode === 'thread') {
           const opened = await threads.reopen(op.guildId, game.threadId!, reason);
           if (!opened.ok) return this.refused(game, opened.failure);
@@ -619,7 +632,22 @@ export class RestoreChannel extends Mover {
       await cards.note(guildId, noteView({ text, manageGameId: game.id }));
     }
     ctx.changed(guildId);
-    return { kind: 'done' };
+    return { kind: 'next', step: 'asked', payload };
+  }
+
+  /** They have to be in it before they are told, a few in each turn. */
+  private async asked(game: GuildGameRow, payload: RestorePayload): Promise<StepResult> {
+    const { ctx, access, cards } = this.d;
+    await ctx.deps.requests.addAsked(game.guildId, game.id);
+    const result = await access.sync(game);
+    if (!result.ok) {
+      if (result.failure.kind === 'missing') return this.refused(game, result.failure);
+      if (result.failure.kind !== 'limit') throw new DiscordRefusedError(result.failure);
+      await cards.full(game);
+    }
+    ctx.changed(game.guildId);
+    const more = result.ok && result.more;
+    return { kind: 'next', step: more ? 'asked' : 'ready', payload };
   }
 
   private async refused(game: GuildGameRow, failure: Failure): Promise<StepResult> {

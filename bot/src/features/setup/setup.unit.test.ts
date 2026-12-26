@@ -18,7 +18,13 @@ import {
   type Kind,
 } from '../../test/interactions.js';
 import { ids } from '../../ui/ids.js';
-import type { AddGameResult, GamesService, OpenProblem, Progress } from '../games/service.js';
+import type {
+  AddGameResult,
+  AskResult,
+  GamesService,
+  OpenProblem,
+  Progress,
+} from '../games/service.js';
 import type { MessageView } from '../../ui/components.js';
 import { CardPermissions } from '../manage/permissions.js';
 import { greetServer, helloChannel, type HelloDeps } from './hello.js';
@@ -65,7 +71,13 @@ function setup(overrides: Partial<SetupDeps> = {}) {
         })),
     },
     games: {
-      status: async () => ({ state, missingPermissions: [], creating: 0, problems }),
+      status: async () => ({
+        state,
+        missingPermissions: [],
+        creating: 0,
+        problems,
+        unpostedRequests: [],
+      }),
       games: async () => [],
       game: async () => null,
       space: async () => ({ channels: 9, roles: 3, categories: [], archived: 0, threads: 0 }),
@@ -73,7 +85,9 @@ function setup(overrides: Partial<SetupDeps> = {}) {
       isDirectoryOff: async () => false,
       bringBackDirectory: async () => undefined,
       setPaused: async (_id, paused) => void (state = paused ? 'paused' : 'on'),
-      addGame: async () => ({ result: 'started', gameId: 1 }),
+      addGame: async () => ({ result: 'started', gameId: 1, restoring: false }),
+      ask: async () => ({ result: 'joined' }),
+      cannotAsk: async () => null,
       checkChannel: async () => ({ result: 'ok' }),
     },
     ignored: async () => [],
@@ -221,13 +235,12 @@ describe('/setup', () => {
     expect(t.stored().welcome.enabled).toBe(false);
   });
 
-  it('lets the parts of /addgame and /welcome-message work for who may use those', async () => {
+  it('lets the parts of /welcome-message work for who may use it, and adding for moderators', async () => {
     const granted = {
       id: 'welcome-message',
       permissions: [{ id: USER, type: 2, permission: true }],
     };
     const permissions = new CardPermissions({
-      applicationId: 'app',
       commandId: (name) => name,
       fetch: async () => [granted],
     });
@@ -274,7 +287,7 @@ describe('/setup once it is on', () => {
 });
 
 describe('/addgame', () => {
-  const start = (result: AddGameResult = { result: 'started', gameId: 1 }) => {
+  const start = (result: AddGameResult = { result: 'started', gameId: 1, restoring: false }) => {
     const base = setup();
     const addGame = vi.fn<GamesService['addGame']>(async () => result);
     const t = setup({ games: { ...base.deps.games, addGame } });
@@ -296,8 +309,9 @@ describe('/addgame', () => {
       ok: true,
       game: { id: 1, name: 'Factorio', channelId: '9' },
       members: 2,
+      isIn: true,
     });
-    await vi.waitFor(() => expect(known.said()).toContain('with 2 members'));
+    await vi.waitFor(() => expect(known.said()).toContain('ready, and you are in it'));
   });
 
   it('asks before it takes an existing channel, by command and by form', async () => {
@@ -338,7 +352,8 @@ describe('/addgame', () => {
   });
 
   it('explains what is in the way', async () => {
-    const exists = start({ result: 'exists', game: { id: 1, name: 'Factorio', channelId: '9' } });
+    const game = { id: 1, name: 'Factorio', channelId: '9' };
+    const exists = start({ result: 'exists', game, isIn: false });
     expect((await exists.t.run('command', 'addgame', { values: ['factorio'] })).said()).toContain(
       'already has a channel: <#9>',
     );
@@ -347,6 +362,74 @@ describe('/addgame', () => {
     exists.base.setState('new');
     const early = await exists.t.run('command', 'addgame', { values: ['factorio'] });
     expect(early.said()).toContain('Run /setup first');
+  });
+});
+
+describe('/addgame for everyone else', () => {
+  const nobody = { permissions: 0n };
+  const start = (refused: AskResult | null = null) => {
+    const base = setup();
+    const addGame = vi.fn(base.deps.games.addGame);
+    const ask = vi.fn<GamesService['ask']>(async () => ({ result: 'sent', left: 2 }));
+    const observe = vi.fn(base.deps.catalogue.observe);
+    const cannotAsk = vi.fn(async () => refused as never);
+    const t = setup({
+      games: { ...base.deps.games, addGame, ask, cannotAsk },
+      catalogue: { ...base.deps.catalogue, observe },
+    });
+    return { t, addGame, ask, observe };
+  };
+
+  it('asks the admins, and never makes anything', async () => {
+    const { t, addGame, ask } = start();
+    const said = (await t.run('command', 'addgame', { ...nobody, values: ['factorio'] })).said();
+    expect(said).toContain('I asked the admins to give **Factorio** a channel');
+    expect(said).toContain('You can make 2 more requests for now');
+    expect(ask).toHaveBeenCalledWith(
+      { guildId: GUILD, userId: USER },
+      { catalogueId: 1, name: 'Factorio' },
+    );
+    expect(addGame).not.toHaveBeenCalled();
+  });
+
+  it('refuses an existing channel before anything is recorded', async () => {
+    const { t, addGame, ask, observe } = start();
+    const values = ['Zorblax', '400000000000000001'];
+    const said = (await t.run('command', 'addgame', { ...nobody, values })).said();
+    expect(said).toContain('Only admins can choose an existing channel');
+    for (const call of [addGame, ask, observe]) expect(call).not.toHaveBeenCalled();
+  });
+
+  it('leaves nothing behind for an unknown name when no request is left', async () => {
+    const { t, ask, observe } = start({ result: 'limit', until: new Date() });
+    const said = (await t.run('command', 'addgame', { ...nobody, values: ['Zorblax'] })).said();
+    expect(said).toContain('3 requests in the last 24 hours');
+    expect(observe).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('refuses forged buttons and forms, also with a grant for /addgame', async () => {
+    const permissions = new CardPermissions({
+      commandId: (name) => name,
+      fetch: async () => [
+        { id: 'addgame', permissions: [{ id: USER, type: 2, permission: true }] },
+      ],
+    });
+    const base = setup();
+    const addGame = vi.fn(base.deps.games.addGame);
+    const t = setup({ permissions, games: { ...base.deps.games, addGame } });
+    const fields = { name: { value: 'Factorio' }, channel: { values: [] } };
+    for (const [kind, id] of [
+      ['button', ids.setup.add()],
+      ['modal', ids.setup.saveAdd()],
+      ['button', ids.setup.adopt('400000000000000001', 1)],
+    ] as const) {
+      const refused = await t.run(kind, id, { ...nobody, fields });
+      expect(refused.said()).toContain("don't have permission");
+      expect(refused.shown).toHaveLength(0);
+    }
+    await t.run('command', 'addgame', { ...nobody, values: ['factorio'] });
+    expect(addGame).not.toHaveBeenCalled();
   });
 });
 

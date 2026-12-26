@@ -6,10 +6,12 @@ import {
   DEFAULT_FLEET,
   GuildFleetPresenceRepository,
   GuildRepository,
+  METRICS,
   PgNotifier,
   RuntimeFlagsRepository,
   SettingsCache,
   type CatalogueSeed,
+  type DbHandle,
   type Logger,
 } from '@game-channels/core';
 import {
@@ -27,6 +29,9 @@ import { createApp, type App } from '../app.js';
 import { INVITE_PERMISSIONS } from '../discord/permissions.js';
 import { buildGatewayClient } from '../gateway/client.js';
 import { GuildDispatcher } from '../runtime/dispatcher.js';
+import { guardChanges } from '../runtime/leaseGuard.js';
+import type { RequestBudget } from '../runtime/requestBudget.js';
+import type { ShardHolder } from '../runtime/shardLeaseManager.js';
 import { fakeLogger } from '../runtime/testUtils.js';
 import {
   DiscordRefusal,
@@ -59,6 +64,17 @@ export interface Screen {
   form: () => Json;
 }
 
+/** What a process of its own needs. By default there is one, which holds everything for good. */
+export interface ProcessOptions {
+  /** Has to be on the shard. */
+  guildId?: string;
+  shard?: { id: number; total: number };
+  shards?: ShardHolder & { releaseAll?: () => Promise<void> };
+  budget?: RequestBudget;
+  /** Its own connections, so that it can be killed. */
+  db?: DbHandle;
+}
+
 const SEED: CatalogueSeed = {
   version: 1,
   games: [
@@ -68,15 +84,34 @@ const SEED: CatalogueSeed = {
   ],
 };
 
+/** The bot's commands, which all of its processes share. */
+let registered: Json[] = [];
+
 export class WiredApp {
+  readonly guildId: string;
   readonly guild: FakeGuild;
+  /** Set for a process that serves the same server as another one, which keeps what is Discord's. */
+  private readonly first: WiredApp;
+  /** Every process that was ever connected to this server. */
+  private readonly processes: WiredApp[] = [];
+  private readonly shard: { id: number; total: number };
+  /** The process was killed. Nothing it asks for is answered any more. */
+  killed = false;
+  private die: () => void = () => undefined;
+  private readonly death = new Promise<void>((resolve) => (this.die = resolve));
+  /** Operations that ended here, as `create:ok`. */
+  readonly ended: string[] = [];
+  /** When each request reached Discord, for its rate limit. */
+  readonly sentAt: number[] = [];
   /** Everything playing now, which Discord repeats on a start. */
-  private readonly playing = new Map<string, string>();
+  private readonly playing: Map<string, string>;
   /** Warnings and errors. A test without faults should cause none. */
   readonly complaints: string[] = [];
   /** Every request, as `METHOD /route`. */
   readonly requests: string[] = [];
   commandPermissions: Json[] = [];
+  /** A command's ID, for a grant. */
+  readonly commandId = (name: string) => registered.find((c) => c.name === name)!.id;
   /** How long Discord takes to answer a request. */
   latencyMs = 0;
   /** What ran in the server's queue, and from when to when. */
@@ -91,7 +126,7 @@ export class WiredApp {
   private cache!: SettingsCache;
   private notifier!: PgNotifier;
   private offset = 0;
-  private timers: { at: number; fn: () => void }[] = [];
+  private timers: { at: number; fn: () => void; of: WiredApp }[] = [];
   private inFlight = 0;
   private connected = false;
   private told = new Map<string, string>();
@@ -100,13 +135,25 @@ export class WiredApp {
   private toldRoles = new Map<string, string>();
   private nextInteraction = 1;
   private readonly answers = new Map<string, Json[]>();
+  private readonly acknowledged = new Set<string>();
   private onRequest: ((request: string) => void) | undefined;
 
   private constructor(
     private readonly env: PgTestEnv,
     private readonly seed: CatalogueSeed,
+    private readonly options: ProcessOptions,
+    first?: WiredApp,
   ) {
-    this.guild = new FakeGuild(INVITE_PERMISSIONS, GUILD, BOT, () => this.now().getTime());
+    this.first = first ?? this;
+    this.first.processes.push(this);
+    this.guildId = first?.guildId ?? options.guildId ?? GUILD;
+    this.shard = options.shard ?? { id: 0, total: 1 };
+    this.playing = first?.playing ?? new Map<string, string>();
+    if (first) {
+      this.guild = first.guild;
+      return;
+    }
+    this.guild = new FakeGuild(INVITE_PERMISSIONS, this.guildId, BOT, () => this.now().getTime());
     this.guild.people.add(ADMIN);
     this.guild.roles.set(BOT_ROLE, new Set([BOT]));
     this.guild.onChange = (ids) => {
@@ -116,44 +163,80 @@ export class WiredApp {
     this.guild.onRole = (_, userId) => {
       if (userId === undefined) return;
       setImmediate(() =>
-        this.packet('GUILD_MEMBER_UPDATE', { guild_id: GUILD, ...this.member(userId) }),
+        this.packet('GUILD_MEMBER_UPDATE', { guild_id: this.guildId, ...this.member(userId) }),
       );
     };
     this.guild.onThread = (id) =>
       setImmediate(() =>
         this.guild.threads.has(id)
-          ? this.packet('THREAD_MEMBERS_UPDATE', { guild_id: GUILD, id, member_count: 1 })
-          : this.packet('THREAD_DELETE', { guild_id: GUILD, id, parent_id: null, type: 12 }),
+          ? this.packet('THREAD_MEMBERS_UPDATE', { guild_id: this.guildId, id, member_count: 1 })
+          : this.packet('THREAD_DELETE', { guild_id: this.guildId, id, parent_id: null, type: 12 }),
       );
   }
 
-  /** @param prepare Changes the server before the bot first sees it. */
+  /**
+   * @param prepare Changes the server before the bot first sees it.
+   * @param keep Leaves the database as it is.
+   */
   static async create(
     env: PgTestEnv,
-    { seed = SEED, prepare }: { seed?: CatalogueSeed; prepare?: (t: WiredApp) => void } = {},
+    {
+      seed = SEED,
+      prepare,
+      keep,
+      ...options
+    }: {
+      seed?: CatalogueSeed;
+      prepare?: (t: WiredApp) => void;
+      keep?: boolean;
+    } & ProcessOptions = {},
   ): Promise<WiredApp> {
-    await env.handle.pool.query('DELETE FROM guilds; DELETE FROM play_activity');
-    await env.handle.pool.query('DELETE FROM runtime_flags');
-    const world = new WiredApp(env, seed);
+    if (!keep) {
+      await env.handle.pool.query('DELETE FROM guilds; DELETE FROM play_activity');
+      await env.handle.pool.query('DELETE FROM runtime_flags');
+    }
+    const world = new WiredApp(env, seed, options);
     prepare?.(world);
     await world.start();
     return world;
   }
 
+  /** Another process for the same server, not started yet. Both see and change the same things. */
+  another(options: Omit<ProcessOptions, 'guildId'>): WiredApp {
+    return new WiredApp(this.env, this.seed, { shard: this.shard, ...options }, this.first);
+  }
+
   now(): Date {
-    return new Date(Date.now() + this.offset);
+    return new Date(Date.now() + this.first.offset);
+  }
+
+  private get db(): DbHandle {
+    return this.options.db ?? this.env.handle;
+  }
+
+  /** The process stops at this moment, and Discord notices. It never gets another answer. */
+  kill(): void {
+    this.killed = true;
+    this.die();
+    this.connected = false;
+    this.first.timers = this.first.timers.filter((t) => t.of !== this);
+    void this.options.db?.close();
+    void this.notifier.close();
+    clearInterval(this.app.detector['timer']);
   }
 
   // -- The bot's life -------------------------------------------------------------------------
 
   async start(): Promise<void> {
-    const { db } = this.env.handle;
+    const { db } = this.db;
     const logger = this.logger();
-    this.timers = [];
+    const { shards, budget } = this.options;
+    this.first.timers = this.first.timers.filter((t) => t.of !== this);
+    const guarded = guardChanges(() => shards?.mayChange() ?? true, this.makeRequest);
     this.client = buildGatewayClient({
-      totalShards: 1,
-      shardIds: [0],
-      makeRequest: this.makeRequest,
+      totalShards: this.shard.total,
+      shardIds: [this.shard.id],
+      makeRequest: budget ? budget.wrap(guarded) : guarded,
     });
     this.client.token = 'fake';
     this.client.rest.setToken('fake');
@@ -182,19 +265,28 @@ export class WiredApp {
         privacyUrl: 'https://example.com/privacy',
       },
       gatewayPingMs: () => 1,
-      leasesProven: () => true,
-      holdsEveryShard: () => true,
-      registersCommands: () => true,
-      count: () => undefined,
+      shards: shards ?? {
+        totalShards: this.shard.total,
+        ownedShards: [this.shard.id],
+        leasesProven: () => true,
+        mayChange: () => true,
+        servesGuild: (guildId) => guildId === this.guildId,
+      },
+      ...(budget ? { room: (guildId: string) => budget.room(guildId) } : {}),
+      count: (metric, key) => {
+        if (metric === METRICS.OPERATIONS_ENDED) this.ended.push(key ?? '');
+      },
       peak: () => undefined,
       report: () => undefined,
       logger,
       seed: this.seed,
       now: () => this.now(),
       schedule: (ms, fn) => {
-        const timer = { at: this.now().getTime() + ms, fn };
-        this.timers.push(timer);
-        return () => void (this.timers = this.timers.filter((t) => t !== timer));
+        const { first } = this;
+        if (this.killed) return () => undefined;
+        const timer = { at: this.now().getTime() + ms, fn, of: this };
+        first.timers.push(timer);
+        return () => void (first.timers = first.timers.filter((t) => t !== timer));
       },
       lookupBatchMs: 1,
     });
@@ -202,7 +294,8 @@ export class WiredApp {
     // What `login` does, without a socket.
     const { ws } = this.client;
     const Shard = WebSocketShard as unknown as new (manager: unknown, id: number) => WebSocketShard;
-    ws.shards.set(0, Object.assign(new Shard(ws, 0), { expectedGuilds: new Set() }));
+    const { id } = this.shard;
+    ws.shards.set(id, Object.assign(new Shard(ws, id), { expectedGuilds: new Set() }));
     Object.assign(ws, {
       _ws: {
         send: (_: number, sent: Json) => this.onGatewaySend(sent),
@@ -210,16 +303,17 @@ export class WiredApp {
       },
     });
     this.connected = true;
-    this.packet('READY', {
+    this.deliver('READY', {
       user: this.user(BOT),
       application: { id: BOT, flags: 0 },
       guilds: [],
-      shard: [0, 1],
+      shard: [this.shard.id, this.shard.total],
     });
-    this.told = new Map(this.channels().map((c) => [String(c.id), JSON.stringify(c)]));
-    this.changed = new Set();
-    this.toldRoles = this.roles();
-    this.packet('GUILD_CREATE', this.guildPayload());
+    const { first } = this;
+    first.told = new Map(this.channels().map((c) => [String(c.id), JSON.stringify(c)]));
+    first.changed = new Set();
+    first.toldRoles = this.roles();
+    this.deliver('GUILD_CREATE', this.guildPayload());
     (ws as unknown as { triggerClientReady(): void }).triggerClientReady();
     await this.settle();
   }
@@ -231,6 +325,7 @@ export class WiredApp {
     await this.dispatcher.drainAll();
     this.connected = false;
     await this.client.destroy();
+    await this.options.shards?.releaseAll?.();
     await this.cache.stop();
     await this.notifier.close();
   }
@@ -249,17 +344,41 @@ export class WiredApp {
     };
   }
 
-  /** Waits until nothing is queued, being asked or being read. */
+  /** Runs something for every request as it arrives, before it is answered. */
+  each(act: (request: string) => void): void {
+    this.onRequest = act;
+  }
+
+  /** Whether it was started and neither stopped nor killed. */
+  get isUp(): boolean {
+    return this.connected;
+  }
+
+  /** Waits until nothing is queued, being asked or being read in any process. */
   async settle(): Promise<void> {
-    const { pool } = this.env.handle;
     let quiet = 0;
     while (quiet < 4) {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      await this.app.games.settled();
-      const busy =
-        this.inFlight > 0 || this.dispatcher.totalDepth() > 0 || pool.idleCount < pool.totalCount;
-      quiet = busy ? 0 : quiet + 1;
+      const running = this.first.processes.filter((p) => p.connected);
+      for (const each of running) await each.orKilled(each.app.games.settled());
+      quiet = running.some((p) => p.isBusy) ? 0 : quiet + 1;
     }
+  }
+
+  /** What a killed process was doing never ends. */
+  private orKilled(work: Promise<unknown>): Promise<unknown> {
+    return Promise.race([work, this.death]);
+  }
+
+  private get isBusy(): boolean {
+    const { pool } = this.db;
+    if (this.killed) return false;
+    return (
+      this.inFlight > 0 ||
+      this.dispatcher.totalDepth() > 0 ||
+      (this.options.budget?.stats.waiting ?? 0) > 0 ||
+      pool.idleCount < pool.totalCount
+    );
   }
 
   private noteTurns(dispatcher: GuildDispatcher): void {
@@ -280,8 +399,9 @@ export class WiredApp {
       );
   }
 
-  /** Lets time pass, with every timer, and a look at who plays what at the end. */
+  /** Lets time pass in every process, with every timer, and a look at who plays what at the end. */
   async advance(ms: number): Promise<void> {
+    if (this.first !== this) return this.first.advance(ms);
     const until = this.now().getTime() + ms;
     await this.settle();
     for (;;) {
@@ -295,14 +415,16 @@ export class WiredApp {
     this.offset += Math.max(0, until - this.now().getTime());
     // The second finds those whose lookup the first one started.
     for (let i = 0; i < 2; i += 1) {
-      await this.app.detector.round();
+      for (const each of this.processes) {
+        if (each.connected) await each.orKilled(each.app.detector.round());
+      }
       await this.settle();
     }
   }
 
   /** Moves the clock at once. A timer that repeats runs a single time. */
   async jump(ms: number): Promise<void> {
-    this.offset += ms;
+    this.first.offset += ms;
     await this.advance(0);
   }
 
@@ -322,24 +444,31 @@ export class WiredApp {
   play(userId: string, game: string | null): void {
     if (game) this.playing.set(userId, game);
     else this.playing.delete(userId);
-    this.packet('PRESENCE_UPDATE', { guild_id: GUILD, ...this.presence(userId) });
+    this.packet('PRESENCE_UPDATE', { guild_id: this.guildId, ...this.presence(userId) });
   }
 
   setRoles(userId: string, roles: string[]): void {
     for (const holders of this.guild.roles.values()) holders.delete(userId);
     for (const role of roles) this.guild.holders(role).add(userId);
-    this.packet('GUILD_MEMBER_UPDATE', { guild_id: GUILD, ...this.member(userId) });
+    this.packet('GUILD_MEMBER_UPDATE', { guild_id: this.guildId, ...this.member(userId) });
   }
 
   memberLeaves(userId: string): void {
     this.playing.delete(userId);
     this.guild.people.delete(userId);
-    this.packet('GUILD_MEMBER_REMOVE', { guild_id: GUILD, user: this.user(userId) });
+    this.packet('GUILD_MEMBER_REMOVE', { guild_id: this.guildId, user: this.user(userId) });
   }
 
   memberReturns(userId: string): void {
     this.guild.people.add(userId);
-    this.packet('GUILD_MEMBER_ADD', { guild_id: GUILD, ...this.member(userId) });
+    this.packet('GUILD_MEMBER_ADD', { guild_id: this.guildId, ...this.member(userId) });
+  }
+
+  /** A person makes a role in Discord. */
+  makesRole(name: string): string {
+    const id = this.guild.byHand(() => this.guild.createRole(name));
+    this.tell();
+    return id;
   }
 
   /** A person deletes a channel in Discord. */
@@ -435,10 +564,10 @@ export class WiredApp {
     rest: Json,
   ): { token: string; screen: Screen } {
     const userId = from.userId ?? ADMIN;
-    const n = this.nextInteraction++;
+    const n = this.first.nextInteraction++;
     const token = `token${n}`;
     const answers: Json[] = [];
-    this.answers.set(token, answers);
+    this.first.answers.set(token, answers);
     const channelId = from.channelId ?? '330000000000000001';
     this.packet('INTERACTION_CREATE', {
       id: `31000000000000${String(n).padStart(4, '0')}`,
@@ -446,7 +575,7 @@ export class WiredApp {
       type,
       token,
       version: 1,
-      guild_id: GUILD,
+      guild_id: this.guildId,
       channel_id: channelId,
       channel: { id: channelId, type: ChannelType.GuildText },
       member: {
@@ -508,13 +637,18 @@ export class WiredApp {
 
   // -- Discord's side ---------------------------------------------------------------------------
 
-  /** Delivers a gateway event as the client does: raw first, then to its own handlers. */
+  /** Sends a gateway event to every process that is connected for this server. */
   packet(t: string, d: unknown): void {
+    for (const each of this.first.processes) each.deliver(t, d);
+  }
+
+  /** Delivers it as the client does: raw first, then to its own handlers. */
+  private deliver(t: string, d: unknown): void {
     if (!this.connected) return;
     const packet = { op: 0, t, s: 1, d };
-    this.client.emit(Events.Raw as never, packet as never, 0 as never);
+    this.client.emit(Events.Raw as never, packet as never, this.shard.id as never);
     const ws = this.client.ws as unknown as { handlePacket(p: unknown, shard: unknown): void };
-    ws.handlePacket(structuredClone(packet), this.client.ws.shards.get(0));
+    ws.handlePacket(structuredClone(packet), this.client.ws.shards.get(this.shard.id));
   }
 
   private onGatewaySend(sent: Json): void {
@@ -524,7 +658,7 @@ export class WiredApp {
     setImmediate(() => {
       this.inFlight -= 1;
       const here = user_ids.filter((id) => this.guild.people.has(id));
-      this.packet('GUILD_MEMBERS_CHUNK', {
+      this.deliver('GUILD_MEMBERS_CHUNK', {
         guild_id,
         nonce,
         chunk_index: 0,
@@ -537,6 +671,7 @@ export class WiredApp {
 
   /** Sends an event for everything that is not as Discord last described it. */
   private tell(): void {
+    if (this.first !== this) return this.first.tell();
     this.tellRoles();
     const { changed } = this;
     this.changed = new Set();
@@ -564,12 +699,12 @@ export class WiredApp {
       const before = this.toldRoles.get(id);
       if (role === before) continue;
       this.packet(before ? 'GUILD_ROLE_UPDATE' : 'GUILD_ROLE_CREATE', {
-        guild_id: GUILD,
+        guild_id: this.guildId,
         role: JSON.parse(role) as Json,
       });
     }
     for (const id of this.toldRoles.keys()) {
-      if (!now.has(id)) this.packet('GUILD_ROLE_DELETE', { guild_id: GUILD, role_id: id });
+      if (!now.has(id)) this.packet('GUILD_ROLE_DELETE', { guild_id: this.guildId, role_id: id });
     }
     this.toldRoles = now;
   }
@@ -589,11 +724,14 @@ export class WiredApp {
       await (this.latencyMs > 0
         ? new Promise((resolve) => setTimeout(resolve, this.latencyMs))
         : new Promise((resolve) => setImmediate(resolve)));
+      if (this.killed) return await new Promise(() => undefined);
       this.requests.push(`${method} ${path}`);
+      this.sentAt.push(Date.now());
       this.onRequest?.(`${method} ${path}`);
       const query = new URL(url).searchParams;
       const answer = this.answer(method, path.split('/').slice(1), body, query);
       setImmediate(() => this.tell());
+      if (this.killed) return await new Promise(() => undefined);
       return respond(answer === undefined ? 204 : 200, answer);
     } catch (err) {
       if (!(err instanceof DiscordRefusal)) throw err;
@@ -614,9 +752,13 @@ export class WiredApp {
     const [root, id = '', part, sub, kind, last = ''] = path;
     const one = (body ?? {}) as Json;
     const user = (userId: string) => this.user(userId);
+    if (root === 'guilds' && id !== this.guildId) throw new Error(`not the server ${id}`);
     switch (`${method} ${root}${part ? `/${part}` : ''}`) {
       case 'PUT applications/commands':
-        return (body as Json[]).map(({ name }, i) => ({ id: `${300 + i}`, name }));
+        registered = (body as Json[]).map(({ name }, i) => ({ id: `${300 + i}`, name }));
+        return registered;
+      case 'GET applications/commands':
+        return registered;
       case 'GET applications/guilds':
         return this.commandPermissions;
       case 'GET guilds/channels':
@@ -673,7 +815,7 @@ export class WiredApp {
         const thread = guild.createThread({ parentId: id, name: String(one.name) });
         // Whoever makes one is in it.
         thread.members.add(BOT);
-        return threadPayload(thread);
+        return this.threadPayload(thread);
       }
       case 'GET channels/thread-members':
         return [...guild.thread(id).members].map((user_id) => ({ user_id, id }));
@@ -685,12 +827,12 @@ export class WiredApp {
         return undefined;
       case 'GET channels': {
         const thread = guild.threads.get(id);
-        return thread ? threadPayload(thread) : this.channelPayload(guild.channel(id));
+        return thread ? this.threadPayload(thread) : this.channelPayload(guild.channel(id));
       }
       case 'PATCH channels':
         if (guild.threads.has(id)) {
           guild.editThread(id, one);
-          return threadPayload(guild.thread(id));
+          return this.threadPayload(guild.thread(id));
         }
         return this.channelPayload(
           guild.editChannel(id, {
@@ -735,13 +877,16 @@ export class WiredApp {
       default:
     }
     if (root === 'interactions') {
-      if (one.data) this.answers.get(part!)?.push(one.data as Json);
+      const { acknowledged, answers } = this.first;
+      if (acknowledged.has(part!)) throw new DiscordRefusal(40060, 'already acknowledged');
+      acknowledged.add(part!);
+      if (one.data) answers.get(part!)?.push(one.data as Json);
       this.onAnswer?.(part!);
       return undefined;
     }
     if (root === 'webhooks') {
       if (method === 'DELETE') return undefined;
-      this.answers.get(part!)?.push(one);
+      this.first.answers.get(part!)?.push(one);
       this.onAnswer?.(part!);
       return message({ ...one, author: user(BOT) });
     }
@@ -789,7 +934,7 @@ export class WiredApp {
   private channelPayload(c: FakeChannel): Json {
     return {
       id: c.id,
-      guild_id: GUILD,
+      guild_id: this.guildId,
       type: c.kind === 'category' ? ChannelType.GuildCategory : ChannelType.GuildText,
       name: c.name,
       position: c.position,
@@ -806,8 +951,31 @@ export class WiredApp {
   }
 
   private threadList(include: (thread: FakeThread) => boolean): Json {
-    const threads = [...this.guild.threads.values()].filter(include).map(threadPayload);
+    const threads = [...this.guild.threads.values()]
+      .filter(include)
+      .map((t) => this.threadPayload(t));
     return { threads, members: [], has_more: false };
+  }
+
+  private threadPayload(thread: FakeThread): Json {
+    return {
+      id: thread.id,
+      guild_id: this.guildId,
+      type: ChannelType.PrivateThread,
+      name: thread.name,
+      parent_id: thread.parentId,
+      owner_id: thread.ownerId,
+      last_message_id: thread.lastMessageId,
+      message_count: thread.messages.length,
+      member_count: thread.members.size,
+      thread_metadata: {
+        archived: thread.archived,
+        locked: thread.locked,
+        auto_archive_duration: 10_080,
+        archive_timestamp: '2026-01-01T00:00:00.000Z',
+        invitable: false,
+      },
+    };
   }
 
   private rolePayloads(): Json[] {
@@ -823,9 +991,11 @@ export class WiredApp {
       mentionable: false,
       flags: 0,
     });
-    const others = [...this.guild.roles.keys()].filter((id) => id !== GUILD && id !== BOT_ROLE);
+    const others = [...this.guild.roles.keys()].filter(
+      (id) => id !== this.guildId && id !== BOT_ROLE,
+    );
     return [
-      role(GUILD, '@everyone', 1024n, 0),
+      role(this.guildId, '@everyone', 1024n, 0),
       role(BOT_ROLE, 'Bot', this.guild.botPermissions, 50),
       ...others.map((id) => role(id, this.guild.roleInfo.get(id)?.name ?? 'Role', 0n, 1)),
     ];
@@ -833,7 +1003,7 @@ export class WiredApp {
 
   private guildPayload(): Json {
     return {
-      id: GUILD,
+      id: this.guildId,
       name: 'Test',
       owner_id: ADMIN,
       // Long ago, so it isn't greeted.
@@ -865,12 +1035,20 @@ export class WiredApp {
 }
 
 function command(name: string, options: Record<string, string>): Json {
+  const { channel: id } = options;
   return {
     data: {
+      ...(id
+        ? { resolved: { channels: { [id]: { id, type: 0, name: 'x', permissions: '0' } } } }
+        : {}),
       id: '300000000000000001',
       name,
       type: ApplicationCommandType.ChatInput,
-      options: Object.entries(options).map(([key, value]) => ({ name: key, type: 3, value })),
+      options: Object.entries(options).map(([key, value]) => ({
+        name: key,
+        type: key === 'channel' ? 7 : 3,
+        value,
+      })),
     },
   };
 }
@@ -906,27 +1084,6 @@ function message(over: Json): Json {
     components: [],
     ...over,
     flags: Number(over.flags ?? 0) & (MessageFlags.Ephemeral | MessageFlags.IsComponentsV2),
-  };
-}
-
-function threadPayload(thread: FakeThread): Json {
-  return {
-    id: thread.id,
-    guild_id: GUILD,
-    type: ChannelType.PrivateThread,
-    name: thread.name,
-    parent_id: thread.parentId,
-    owner_id: thread.ownerId,
-    last_message_id: thread.lastMessageId,
-    message_count: thread.messages.length,
-    member_count: thread.members.size,
-    thread_metadata: {
-      archived: thread.archived,
-      locked: thread.locked,
-      auto_archive_duration: 10_080,
-      archive_timestamp: '2026-01-01T00:00:00.000Z',
-      invitable: false,
-    },
   };
 }
 

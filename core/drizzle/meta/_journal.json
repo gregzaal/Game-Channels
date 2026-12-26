@@ -36,6 +36,13 @@
       "when": 1798293670327,
       "tag": "0004_hidden_from",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798300156933,
+      "tag": "0005_game_requests",
+      "breakpoints": true
     }
   ]
 }

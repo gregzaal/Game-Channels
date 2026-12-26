@@ -1,4 +1,14 @@
-import type { Logger, ShardLeaseRepository } from '@game-channels/core';
+import {
+  ShardCountConflictError,
+  type Logger,
+  type ShardLeaseRepository,
+} from '@game-channels/core';
+
+/**
+ * No longer than this passes between sending a request and giving up on it. A change is only
+ * sent with that much left on the lease, so it can't land after someone else has claimed it.
+ */
+const REQUEST_MS = 15_000;
 
 export interface ShardLeaseManagerOptions {
   repo: ShardLeaseRepository;
@@ -39,11 +49,22 @@ export interface ShardLeaseManagerOptions {
    * only trace is one log line on a fleet running at info.
    */
   report?: (kind: string, message: string, context: Record<string, unknown>) => void;
+  /** Injectable clock for tests. */
+  now?: () => number;
   /** Injectable interval scheduler for tests. */
   setInterval?: typeof setInterval;
   clearInterval?: typeof clearInterval;
   /** Injectable sleep for tests (defaults to a real timer). */
   sleep?: (ms: number) => Promise<void>;
+}
+
+/** What the rest of the bot asks about the shards this process holds. */
+export interface ShardHolder {
+  readonly totalShards: number;
+  readonly ownedShards: number[];
+  leasesProven(): boolean;
+  mayChange(): boolean;
+  servesGuild(guildId: string): boolean;
 }
 
 /**
@@ -58,11 +79,11 @@ export interface ShardLeaseManagerOptions {
  * fast restart. If a live instance *loses* a lease (stolen under a >TTL stall), it
  * reacts via {@link ShardLeaseManagerOptions.onLeaseLost} (drain + restart).
  */
-export class ShardLeaseManager {
+export class ShardLeaseManager implements ShardHolder {
   private readonly repo: ShardLeaseRepository;
   private readonly logger: Logger;
   private readonly instanceId: string;
-  private readonly totalShards: number;
+  readonly totalShards: number;
   private readonly maxShards: number;
   private readonly leaseTtlMs: number;
   private readonly heartbeatIntervalMs: number;
@@ -72,6 +93,7 @@ export class ShardLeaseManager {
   private readonly report:
     | ((kind: string, message: string, context: Record<string, unknown>) => void)
     | undefined;
+  private readonly now: () => number;
   private readonly setIntervalFn: typeof setInterval;
   private readonly clearIntervalFn: typeof clearInterval;
   private readonly sleepFn: (ms: number) => Promise<void>;
@@ -86,6 +108,8 @@ export class ShardLeaseManager {
    * heartbeat interval.
    */
   private claimedAt: number | null = null;
+  /** Set for good once a lease is gone. The process then ends, and nothing may change. */
+  private lost = false;
   /** So the stand-aside is reported once per episode, not once per beat. */
   private standingAside = false;
 
@@ -96,11 +120,12 @@ export class ShardLeaseManager {
     this.totalShards = options.totalShards;
     this.maxShards = options.maxShards ?? options.totalShards;
     this.leaseTtlMs = options.leaseTtlMs ?? 30_000;
-    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 10_000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 5_000;
     this.claimRetryIntervalMs = options.claimRetryIntervalMs ?? 2_000;
     this.claimRetryWindowMs = options.claimRetryWindowMs ?? this.leaseTtlMs * 1.5;
     this.onLeaseLost = options.onLeaseLost;
     this.report = options.report;
+    this.now = options.now ?? (() => Date.now());
     this.setIntervalFn = options.setInterval ?? setInterval;
     this.clearIntervalFn = options.clearInterval ?? clearInterval;
     this.sleepFn = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -123,9 +148,18 @@ export class ShardLeaseManager {
    * itself correctly.
    */
   ownsGuild(guildId: string): boolean {
-    if (!this.leasesProven()) return false;
+    return this.leasesProven() && this.servesGuild(guildId);
+  }
+
+  /** Whether the guild is on a shard of this instance, as far as it knows. */
+  servesGuild(guildId: string): boolean {
     const shardId = Number((BigInt(guildId) >> 22n) % BigInt(this.totalShards));
     return this.owned.has(shardId);
+  }
+
+  /** Whether a change sent to Discord now is sure to arrive while the leases are held. */
+  mayChange(): boolean {
+    return !this.lost && this.leasesProven(this.now() + REQUEST_MS);
   }
 
   /**
@@ -151,7 +185,7 @@ export class ShardLeaseManager {
    * the database came back. Standing aside is recoverable, and during a database
    * outage there is nothing to serve anyway.
    */
-  leasesProven(now = Date.now()): boolean {
+  leasesProven(now = this.now()): boolean {
     if (this.owned.size === 0) return false;
     // Never heartbeated since the claim: the claim itself is the proof, and it
     // is only as old as this process.
@@ -176,6 +210,8 @@ export class ShardLeaseManager {
 
   /** Claims this instance's share (up to its cap) in a single pass. */
   async claim(): Promise<number[]> {
+    // From before the query, as for a heartbeat.
+    const startedAt = this.now();
     const claimed = await this.repo.claimAvailable(
       this.instanceId,
       this.totalShards,
@@ -184,7 +220,7 @@ export class ShardLeaseManager {
     );
     this.owned = new Set(claimed);
     // Proof of ownership until the first heartbeat lands.
-    if (claimed.length > 0) this.claimedAt = Date.now();
+    if (claimed.length > 0) this.claimedAt = startedAt;
     this.logger.info({ claimed, cap: this.maxShards }, 'claimed shard leases');
     return claimed;
   }
@@ -195,11 +231,13 @@ export class ShardLeaseManager {
    * lease expiry and picks up its shards. Stops early once at cap, or once it
    * holds some shards and a pass frees nothing more (the rest are held by live
    * peers, i.e. this is just our fair share).
+   *
+   * Throws a `ShardCountConflictError` if an instance with another shard count is running.
    */
   async claimWithRetry(): Promise<number[]> {
-    const deadline = Date.now() + this.claimRetryWindowMs;
-    let claimed = await this.claim();
-    while (claimed.length < this.maxShards && Date.now() < deadline) {
+    let claimed = await this.claimFirst();
+    const deadline = this.now() + this.claimRetryWindowMs;
+    while (claimed.length < this.maxShards && this.now() < deadline) {
       await this.sleepFn(this.claimRetryIntervalMs);
       const before = claimed.length;
       claimed = await this.claim();
@@ -212,6 +250,30 @@ export class ShardLeaseManager {
       );
     }
     return claimed;
+  }
+
+  /**
+   * A lease of a process that is gone stays for a moment, so another shard count is refused
+   * only once such a lease has moved on. Otherwise it expires.
+   */
+  private async claimFirst(): Promise<number[]> {
+    let first: ShardCountConflictError | undefined;
+    for (;;) {
+      try {
+        return await this.claim();
+      } catch (err) {
+        if (!(err instanceof ShardCountConflictError)) throw err;
+        if (first && err.lastSeen > first.lastSeen) throw err;
+        if (!first) {
+          this.logger.warn(
+            { configured: err.configured, running: err.running },
+            'another shard count is in use, waiting to see whether that bot still runs',
+          );
+        }
+        first ??= err;
+        await this.sleepFn(this.claimRetryIntervalMs);
+      }
+    }
   }
 
   /**
@@ -257,7 +319,7 @@ export class ShardLeaseManager {
      * error is however long the round trip took, which is exactly the quantity
      * that grows in the incident this guard exists for.
      */
-    const startedAt = Date.now();
+    const startedAt = this.now();
     try {
       // Filtered to what we currently believe we own — see the repo method's
       // own doc for why an unfiltered heartbeat would let a stale claim on a
@@ -284,6 +346,7 @@ export class ShardLeaseManager {
       const lost = [...this.owned].filter((shardId) => !ownedSet.has(shardId));
       this.owned = ownedSet;
       if (lost.length > 0) {
+        this.lost = true;
         this.logger.error({ lost, stillOwned: owned }, 'lost shard lease(s) — reacting');
         // Terminal for this instance: it drains and exits so the replacement
         // re-claims cleanly. Nothing later in this process will report it.
@@ -317,8 +380,8 @@ export class ShardLeaseManager {
   /**
    * Says once, per episode, that this instance has stopped asserting ownership.
    *
-   * Once per episode rather than once per beat: at a 10s interval a database
-   * blip would otherwise post six times a minute to the alert channel, which is
+   * Once per episode rather than once per beat: at a 5s interval a database
+   * blip would otherwise post twelve times a minute to the alert channel, which is
    * how an alert channel stops being read.
    */
   private noticeStandAside(reason: string): void {

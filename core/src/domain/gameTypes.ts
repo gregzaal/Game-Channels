@@ -90,6 +90,10 @@ export const UPDATE_STATES = [
 ] as const;
 export type UpdateState = (typeof UPDATE_STATES)[number];
 
+/** A person's request for a game: `added` to its channel, then `told` that it is ready. */
+export const REQUEST_STATES = ['open', 'refused', 'added', 'told'] as const;
+export type RequestState = (typeof REQUEST_STATES)[number];
+
 export const OPERATION_KINDS = [
   'create',
   'promote',

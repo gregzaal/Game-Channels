@@ -110,6 +110,9 @@ describe('loadConfig', () => {
 
   it('rejects non-positive shard counts', () => {
     expect(() => loadConfig({ ...baseEnv, TOTAL_SHARDS: '0' })).toThrow(ConfigError);
+    const several = { ...baseEnv, TOTAL_SHARDS: '2', EXPECTED_INSTANCES: '2' };
+    expect(() => loadConfig(several)).toThrow(/INSTANCE_ID/);
+    expect(loadConfig({ ...several, INSTANCE_ID: 'a' }).expectedInstances).toBe(2);
   });
 });
 

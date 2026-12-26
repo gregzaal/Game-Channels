@@ -397,4 +397,68 @@ describe('managing games in the wired app', () => {
     expect(thread!.members.has(people[0]!)).toBe(false);
     expect(thread!.members.has(friend)).toBe(true);
   });
+
+  it('lets members ask for a channel, and only admins make one', async () => {
+    const message = await switchOn();
+    const [a, b] = t.people(2, 40) as [string, string];
+    // A grant for the command only means that they may ask.
+    t.commandPermissions = [
+      { id: t.commandId('addgame'), permissions: [{ id: a, type: 2, permission: true }] },
+    ];
+    const asA = { userId: a };
+    const updates = t.channel('updates').id;
+    const pick = await t.command('addgame', { game: 'Factorio', channel: updates }, asA);
+    expect(pick.text()).toContain('Only admins can choose an existing channel');
+    expect((await env.handle.pool.query('SELECT 1 FROM game_requests')).rowCount).toBe(0);
+
+    const asks = await Promise.all([
+      t.command('addgame', { game: 'Factorio' }, asA),
+      t.command('addgame', { game: 'factorio' }, { userId: b }),
+    ]);
+    const said = asks.map((s) => s.text()).join();
+    expect(said).toContain('I asked the admins');
+    expect(said).toContain('has already been asked for');
+    const create = button(cards(), 'gc:sug:create');
+    for (const id of [
+      create,
+      ...['later', 'never', 'merge'].map((x) => create.replace('create', x)),
+    ]) {
+      expect((await t.press(id, message, asA)).text()).toContain('permission');
+    }
+    expect((await t.press(ids.setup.adopt(updates, 1), message, asA)).text()).toContain(
+      'permission',
+    );
+    const form = await t.press(ids.setup.add(), message);
+    const forged = await t.submit(form, { name: 'Factorio' }, asA);
+    expect(forged.text()).toContain('permission');
+    await t.advance(5 * MINUTE);
+    expect(t.names()).not.toContain('factorio');
+
+    await t.press(create, message);
+    await t.advance(5 * MINUTE);
+    expect(t.viewers('factorio')).toEqual([a, b].sort());
+    expect(cards()).toContain('2 people who asked were added');
+  });
+
+  it('refuses a fourth request in a day, also after a restart', async () => {
+    await switchOn();
+    const from = { userId: t.person(40) };
+    for (const game of ['Factorio', 'Rust', 'Zorblax']) {
+      expect((await t.command('addgame', { game }, from)).text()).toContain('I asked the admins');
+    }
+    await t.restart();
+    const fourth = await t.command('addgame', { game: 'Quuxgame' }, from);
+    expect(fourth.text()).toContain('3 requests in the last 24 hours');
+    const { rowCount } = await env.handle.pool.query("SELECT 1 FROM games WHERE name = 'Quuxgame'");
+    expect(rowCount).toBe(0);
+  });
+
+  it('gives an admin a channel for a game that nobody plays', async () => {
+    await switchOn();
+    const made = await t.command('addgame', { game: 'Celeste' });
+    await t.advance(5 * MINUTE);
+    expect(t.names()).toContain('celeste');
+    expect(made.all()).toContain('You are not in it');
+    expect(made.all()).toContain('gc:dir:join');
+  });
 });

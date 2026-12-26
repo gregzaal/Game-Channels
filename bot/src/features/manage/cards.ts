@@ -10,8 +10,8 @@ import {
   quietReportView,
   suggestCopy,
   suggestDoneView,
-  suggestView,
 } from '../../ui/views/updates.js';
+import { requestCopy, requestView } from '../../ui/views/requests.js';
 import { guardAll, idFrom, say, type ManageDeps } from './shared.js';
 import type { SuggestionResult } from './types.js';
 
@@ -29,20 +29,44 @@ function answered(
   result: Exclude<SuggestionResult, { result: 'already_resolved' | 'failed' }>,
   userId: string,
 ) {
-  const content =
-    result.result === 'started'
-      ? suggestCopy.creating(result.name, userId)
-      : result.result === 'later'
-        ? suggestCopy.later(result.name, userId, result.askAgainAt)
-        : result.result === 'never'
-          ? suggestCopy.never(result.name, userId)
-          : suggestCopy.merged(result.name, result.intoName, userId);
-  return suggestDoneView({
-    updateId,
-    text: content,
-    undo: true,
-    ...(result.result === 'started' ? { manageGameId: result.gameId } : {}),
-  });
+  const done = (content: string, undo: boolean, manageGameId?: number) =>
+    suggestDoneView({
+      updateId,
+      text: content,
+      undo,
+      ...(manageGameId === undefined ? {} : { manageGameId }),
+    });
+  const { name } = result;
+  switch (result.result) {
+    case 'started': {
+      const { gameId, asked, restored, channelId } = result;
+      // With people who asked, they are added and told, and that can't be taken back.
+      if (asked === 0) return done(suggestCopy.creating(name, userId), true, gameId);
+      return done(
+        channelId
+          ? requestCopy.ready(channelId, restored, userId, asked)
+          : requestCopy.making(name, restored, userId),
+        false,
+        gameId,
+      );
+    }
+    case 'later': {
+      const { refused, returnsAt, askAgainAt } = result;
+      return done(
+        refused.length > 0
+          ? requestCopy.later(name, userId, refused, returnsAt)
+          : suggestCopy.later(name, userId, askAgainAt),
+        true,
+      );
+    }
+    case 'never':
+      return done((result.asked > 0 ? requestCopy : suggestCopy).never(name, userId), true);
+    case 'merged': {
+      const { intoName, intoId, channelId, asked } = result;
+      if (asked === 0) return done(suggestCopy.merged(name, intoName, userId), true);
+      return done(requestCopy.merged(name, intoName, channelId, userId, asked), false, intoId);
+    }
+  }
 }
 
 const failed = (name: string): string =>
@@ -90,9 +114,7 @@ export function cardFeatures(deps: ManageDeps): Feature[] {
         if (result.result === 'too_late' || !card?.open) {
           return respond.reply(say('It is too late to undo that.'));
         }
-        await respond.update(
-          suggestView({ updateId, ...card }, { plain: (await deps.plain?.()) ?? false }),
-        );
+        await respond.update(requestView(card, { plain: (await deps.plain?.()) ?? false }));
       }),
     }),
     modals: guardAll(deps, {
