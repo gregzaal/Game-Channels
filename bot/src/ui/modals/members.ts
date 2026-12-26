@@ -23,7 +23,7 @@ export function membersModal(input: MembersInput): ModalBuilder {
     label(
       'Add players automatically',
       new CheckboxBuilder().setCustomId('add').setDefault(input.autoJoin),
-      'They can leave any time, and I never add them back',
+      'They can leave any time, and are never added back',
     ),
     label(
       'Only track people with these roles',

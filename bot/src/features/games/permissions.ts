@@ -32,7 +32,7 @@ export class PermissionCheck {
     await this.cards.problem({
       guildId,
       subject: subjects.permissions,
-      text: `I am missing ${missing.length === 1 ? 'a permission' : 'permissions'} in this server: **${missing.join(', ')}**. I will not change any channels until I have ${missing.length === 1 ? 'it' : 'them'} back, and then I carry on by myself.`,
+      text: `The bot is missing ${missing.length === 1 ? 'a permission' : 'permissions'} in this server: **${missing.join(', ')}**. No channels are changed until ${missing.length === 1 ? 'it is' : 'they are'} back, and then everything carries on by itself.`,
     });
     return { kind: 'wait', reason: `missing ${missing.join(', ')}`, ms: RECHECK_MS };
   }

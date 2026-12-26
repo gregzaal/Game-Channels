@@ -540,7 +540,7 @@ export class Reconciler {
       return cards.problem({
         guildId,
         subject: subjects.game(gameId),
-        text: `I can not see the channel for **${mdName(game.name)}** any more. Give me **View Channel** there and I carry on. Until then I leave it alone.`,
+        text: `The bot cannot see the channel for **${mdName(game.name)}** any more. Give it **View Channel** there and it carries on. Until then the channel is left alone.`,
       });
     }
     await cards.solved(guildId, subjects.game(gameId));
@@ -573,7 +573,7 @@ export class Reconciler {
         await cards.note(
           guildId,
           noteView({
-            text: `<#${channel.id}> had lost its permissions, for example through **Sync permissions with category**. I made it private again, and everyone who was in it can still see it.`,
+            text: `<#${channel.id}> had lost its permissions, for example through **Sync permissions with category**. It is private again, and everyone who was in it can still see it.`,
           }),
         );
       }
@@ -716,7 +716,7 @@ export class Reconciler {
     await cards.problem({
       guildId: game.guildId,
       subject: subjects.game(game.id),
-      text: `The ${what} for **${mdName(game.name)}** was deleted. Should I make a new one, or stop tracking the game here?`,
+      text: `The ${what} for **${mdName(game.name)}** was deleted. Make a new one, or stop tracking the game here?`,
       choices: 'removed',
     });
     await ctx.deps.games.update(game.id, { ...WITHOUT_CHANNEL, state: 'removed' });
@@ -884,8 +884,8 @@ export class Reconciler {
       const place = `<#${placeOf(game)}>`;
       const text =
         game.accessMode === 'thread'
-          ? `I may not change who is in ${place}. Give me **Manage Threads** in its channel, and I carry on by myself.`
-          : `I may not change who sees ${place}. Give me **Manage Channels** and **Manage Permissions** there, and I carry on by myself.`;
+          ? `The bot is not allowed to change who is in ${place}. Give it **Manage Threads** in the channel around the thread, and it carries on by itself.`
+          : `The bot is not allowed to change who sees ${place}. Give it **Manage Channels** and **Manage Permissions** there, and it carries on by itself.`;
       await cards.problem({ guildId: game.guildId, subject: subjects.game(game.id), text });
     } else if (result.failure.kind === 'limit') {
       // Whoever waits asked for it, or was in the game before. The next pass tries again.
@@ -915,7 +915,7 @@ export class Reconciler {
     await cards.problem({
       guildId,
       subject: subjects.game(game.id),
-      text: `<@&${roleId}> is above my own role, so I can not give it to people who play ${nameOf(game)}. Move my role above it under **Server Settings** > **Roles**, and I carry on by myself.`,
+      text: `<@&${roleId}> is above the bot's own role, so it cannot be given to people who play ${nameOf(game)}. Move the bot's role above it under **Server Settings** > **Roles**, and the bot carries on by itself.`,
     });
     return true;
   }

@@ -66,7 +66,7 @@ export function rulesModal(input: RulesInput): ModalBuilder {
     label(
       'Updates channel',
       textChannelSelect('updates', { channelId: input.updatesChannelId }),
-      'Where I ask questions and report changes',
+      'Where questions and changes are posted',
     ),
     label(
       'Archive quiet channels',

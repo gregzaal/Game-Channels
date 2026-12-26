@@ -32,7 +32,7 @@ export function helloView({ docsUrl }: Pick<Links, 'docsUrl'>): MessageView {
     container(
       ACCENT,
       text(
-        '## Thanks for adding Game Channels\nI give each game its own text channel and show it only to the people who play it. Nothing has been created yet.',
+        '## Thanks for adding Game Channels\nEach game gets its own text channel, shown only to the people who play it. Nothing has been created yet.',
       ),
       row(button(ids.setup.open(), 'Set up', 'primary'), linkButton('How it works', docsUrl)),
     ),
@@ -56,7 +56,7 @@ function rulesText(s: SetupSettings): string {
   const when = `when ${s.threshold} different people play a game within 7 days.`;
   if (s.createMode === 'auto') return `Created ${when}`;
   const where = s.updatesChannelId ? channel(s.updatesChannelId) : 'the updates channel';
-  return `I ask in ${where} ${when}`;
+  return `A question is posted in ${where} ${when}`;
 }
 
 /** The part of /setup that reads the same before and after switching on. */
@@ -66,7 +66,7 @@ function settingsLines(s: SetupSettings): InContainer[] {
     : 'Added';
   const members = s.autoJoin
     ? `${tracked} when Discord shows them playing. Anyone can leave, and leaving sticks.`
-    : 'Join by themselves. I never add anyone.';
+    : 'People join by themselves. Nobody is added automatically.';
   const quiet =
     s.quietDays === null
       ? 'Never archived.'
@@ -106,8 +106,8 @@ export function setupStartView(input: SetupStartInput, options: RenderOptions = 
       text('## Set up Game Channels'),
       text(
         missing.length
-          ? `⚠️ I am missing these permissions: ${missing.join(', ')}.`
-          : '✅ I have every permission I need.',
+          ? `⚠️ The bot is missing these permissions: ${missing.join(', ')}.`
+          : '✅ The bot has every permission it needs.',
       ),
       separator(),
       ...settingsLines(input.settings),
@@ -174,7 +174,7 @@ export function setupPreviewView(input: SetupPreviewInput): MessageView {
   }
   children.push(
     separator(),
-    text('I will also add **#pick-your-games**, where people choose their games.'),
+    text('There will also be a **#pick-your-games** channel, where people choose their games.'),
     row(
       button(
         ids.setup.switchOn(),
@@ -209,7 +209,7 @@ export function setupWorkingView({ done, total }: { done: number; total: number 
     container(
       ACCENT,
       text(`## Creating channels\n${done} of ${total} done`),
-      text('-# You can close this. I will carry on.'),
+      text('-# You can close this. It carries on by itself.'),
     ),
   ]);
 }
@@ -279,12 +279,14 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
   const header = [
     `## Game Channels\n${status}`,
     ...(missing.length
-      ? [`⚠️ I am missing these permissions: ${missing.join(', ')}. I carry on once they are back.`]
+      ? [
+          `⚠️ The bot is missing these permissions: ${missing.join(', ')}. It carries on once they are back.`,
+        ]
       : []),
     ...(input.creating ? [`Creating ${plural(input.creating, 'channel')} now.`] : []),
     ...(waiting.length
       ? [
-          `Members asked for ${plural(waiting.length, 'channel')}, and I could not post that in the updates channel: ${fitList(waiting, 300, ', ', 5)}. Add one with /addgame.`,
+          `Members asked for ${plural(waiting.length, 'channel')}, and that could not be posted in the updates channel: ${fitList(waiting, 300, ', ', 5)}. Add one with /addgame.`,
         ]
       : []),
     `-# ${plural(games.length, 'channel')}.${input.planLine ? ` ${input.planLine}` : ''}`,
@@ -299,7 +301,7 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
   if (space.archived) lines.push(`- **Archived games** ${space.archived} of 50`);
   if (space.threads) lines.push(`- **Private threads** ${space.threads}`);
   lines.push(
-    '-# I split a category before it fills, give a role only to games with 90 players, and open new games as private threads once 480 channels are in use.',
+    '-# A category is split before it fills, only games with 90 players get a role, and new games open as private threads once 480 channels are in use.',
   );
   const spaceText = lines.join('\n');
   const settings = settingsLines(input.settings);

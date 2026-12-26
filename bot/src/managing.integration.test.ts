@@ -416,7 +416,7 @@ describe('managing games in the wired app', () => {
       t.command('addgame', { game: 'factorio' }, { userId: b }),
     ]);
     const said = asks.map((s) => s.text()).join();
-    expect(said).toContain('I asked the admins');
+    expect(said).toContain('The admins were asked');
     expect(said).toContain('has already been asked for');
     const create = button(cards(), 'gc:sug:create');
     for (const id of [
@@ -444,7 +444,9 @@ describe('managing games in the wired app', () => {
     await switchOn();
     const from = { userId: t.person(40) };
     for (const game of ['Factorio', 'Rust', 'Zorblax']) {
-      expect((await t.command('addgame', { game }, from)).text()).toContain('I asked the admins');
+      expect((await t.command('addgame', { game }, from)).text()).toContain(
+        'The admins were asked',
+      );
     }
     await t.restart();
     const fourth = await t.command('addgame', { game: 'Quuxgame' }, from);

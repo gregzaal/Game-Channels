@@ -154,16 +154,16 @@ export class CreateChannel implements OperationRunner {
     if (reason !== NO_SPACE) {
       const text =
         reason === ON_HOLD
-          ? `The category for **${mdName(game.name)}** is full, and I may not split it at the moment. Its channel has to wait until I can.`
-          : `I could not make a channel for **${mdName(game.name)}**. ${
+          ? `The category for **${mdName(game.name)}** is full, and it cannot be split at the moment. The game's channel has to wait until it can.`
+          : `The channel for **${mdName(game.name)}** could not be made. ${
               reason.includes('forbidden')
-                ? 'Discord says I may not. Check that my role can manage channels and permissions, also in the category for games.'
+                ? "Discord did not allow it. Check that the bot's role can manage channels and permissions, also in the category for games."
                 : 'Discord refused it.'
             }`;
       await this.d.cards.problem({
         guildId: op.guildId,
         subject: subjects.game(game.id),
-        text: `${text}\n-# I try again once a day.`,
+        text: `${text}\n-# This is tried again once a day.`,
       });
     }
     await games.update(game.id, { state: 'blocked' });
@@ -206,11 +206,11 @@ export class CreateChannel implements OperationRunner {
       const why =
         home.reason === 'no_directory'
           ? 'New games would open as threads under **#pick-your-games**, but that channel is gone.'
-          : 'New games would open as private threads, but I need **Create Private Threads** and **Manage Threads** for that.';
+          : 'New games would open as private threads, but the bot needs **Create Private Threads** and **Manage Threads** for that.';
       await cards.problem({
         guildId,
         subject: subjects.space,
-        text: `This server uses ${channels} of the ${DISCORD_LIMITS.channels} channels Discord allows, and I leave the last ${DISCORD_LIMITS.channels - limits.threadsFrom} to you. ${why}\n-# I try again once a day.`,
+        text: `This server uses ${channels} of the ${DISCORD_LIMITS.channels} channels Discord allows, and the last ${DISCORD_LIMITS.channels - limits.threadsFrom} are left to you. ${why}\n-# This is tried again once a day.`,
       });
       return { kind: 'failed', reason: NO_SPACE };
     }
@@ -307,7 +307,7 @@ export class CreateChannel implements OperationRunner {
         await cards.problem({
           guildId,
           subject: subjects.space,
-          text: `This server has no room for more channels or threads. New games have to wait until some are deleted.\n-# I try again once a day.`,
+          text: `This server has no room for more channels or threads. New games have to wait until some are deleted.\n-# This is tried again once a day.`,
         });
         return { kind: 'failed', reason: NO_SPACE };
       }

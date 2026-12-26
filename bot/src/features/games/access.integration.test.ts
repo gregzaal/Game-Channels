@@ -175,7 +175,7 @@ describe('ways into a game', () => {
       await world.games.settled();
       expect(world.viewers('factorio')).not.toContain(auto);
       const status = await world.games.status(GUILD);
-      expect(status.problems.map((p) => p.text)[0]).toContain('has as many people as I add');
+      expect(status.problems.map((p) => p.text)[0]).toContain('has reached the most people');
       expect(await world.join(asks!)).toMatchObject({ result: 'joined' });
       // A role that becomes free solves it.
       const own = [...world.guild.roleInfo].find(([, r]) => r.name === 'own')![0];
@@ -225,9 +225,9 @@ describe('ways into a game', () => {
       expect(await check(make({}))).toEqual({ result: 'ok' });
       for (const [roleId, why] of [
         [GUILD, 'Everyone has that role'],
-        ['123456789012345678', 'cannot find'],
+        ['123456789012345678', 'cannot be found'],
         [make({ managed: true }), 'belongs to a bot'],
-        [make({ position: 1000 }), 'above mine'],
+        [make({ position: 1000 }), "above the bot's own role"],
         [make({ permissions: 1n << 13n }), 'can moderate'],
         [make({ permissions: PERMISSIONS.administrator }), 'can moderate'],
       ] as const) {

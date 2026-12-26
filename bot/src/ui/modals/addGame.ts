@@ -26,7 +26,7 @@ export function addGameModal({ role = false } = {}): ModalBuilder {
     label(
       'Use an existing channel',
       textChannelSelect('channel', { required: false, placeholder: 'Make a new one' }),
-      "It will only be visible to the game's players. I ask again before I change it.",
+      "It will only be visible to the game's players. You are asked again before it changes.",
     ),
     ...(role
       ? [

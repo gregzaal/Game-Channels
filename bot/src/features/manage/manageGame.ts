@@ -24,7 +24,7 @@ import { GONE, guardAll, idFrom, say, type ManageDeps } from './shared.js';
 import type { Done, ManagedGame } from './types.js';
 
 const NAME_TAKEN = 'Another game already uses one of those names.';
-const CHANNEL_UNUSABLE = 'I cannot use that channel. It may belong to another game.';
+const CHANNEL_UNUSABLE = 'That channel cannot be used. It may belong to another game.';
 const TOO_LATE = 'It is too late to undo that.';
 
 /** The management card, or null if the game has gone. */
@@ -136,7 +136,7 @@ export function manageFeature(deps: ManageDeps): Feature {
         ignore: act(
           (g, id, u) => service.ignore(g, id, u),
           manageCopy.stopped,
-          'I had already stopped managing that game.',
+          'Managing that game had already stopped.',
         ),
         undo: button(async (ctx, id) => {
           const { guildId, interaction, respond } = ctx;

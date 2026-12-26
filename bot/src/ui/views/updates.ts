@@ -72,9 +72,9 @@ export const suggestCopy = {
   creating: (name: string, userId: string) =>
     `**${mdName(name)}** is getting a channel. Approved by ${user(userId)}.`,
   later: (name: string, userId: string, askAgainAt: number) =>
-    `**${mdName(name)}** skipped by ${user(userId)}. I will ask again if ${askAgainAt} people play it in a week.`,
+    `**${mdName(name)}** skipped by ${user(userId)}. The question comes back if ${askAgainAt} people play it in a week.`,
   never: (name: string, userId: string) =>
-    `I will never suggest **${mdName(name)}** again. Set by ${user(userId)}.`,
+    `**${mdName(name)}** will never be suggested again. Set by ${user(userId)}.`,
   merged: (name: string, into: string, userId: string) =>
     `**${mdName(name)}** now counts as **${mdName(into)}**. Set by ${user(userId)}.`,
 };
@@ -114,7 +114,9 @@ export function quietReportView(input: QuietReportInput): MessageView {
       NAMED,
     );
 
-  const later = input.more ? `\n-# I do 25 a day at most. ${input.more} more to go.` : '';
+  const later = input.more
+    ? `\n-# At most 25 a day are archived or removed. ${input.more} more to go.`
+    : '';
   const children: InContainer[] = [
     text(
       `### ${plural(every.length, 'channel')} went quiet\nNobody played or posted in them for ${input.days} days. They come back by themselves when enough people play again.${later}`,
@@ -130,10 +132,10 @@ export function quietReportView(input: QuietReportInput): MessageView {
     );
   }
   if (returned.length) {
-    const these = returned.length > 1 ? 'these' : 'this one';
+    const these = returned.length > 1 ? 'These' : 'This one';
     children.push(
       text(
-        `**Brought back (${returned.length})**\n${names(returned)}\n-# I will not archive ${these} again.`,
+        `**Brought back (${returned.length})**\n${names(returned)}\n-# ${these} will not be archived again.`,
       ),
     );
   }
@@ -177,18 +179,18 @@ export function noteView(input: NoteInput): MessageView {
 
 export const noteCopy = {
   split: (channelId: string, players: number, categories: string[]) =>
-    `${channel(channelId)} created. ${players} people played it this week.\n-# Discord allows 50 channels in a category, so I split **Games** into ${categories.map((c) => `**${mdName(c)}**`).join(' and ')}.`,
+    `${channel(channelId)} created. ${players} people played it this week.\n-# Discord allows 50 channels in a category, so **Games** was split into ${categories.map((c) => `**${mdName(c)}**`).join(' and ')}.`,
   gotRole: (channelId: string, players: number) =>
     `${channel(channelId)} has ${players} players, so it now has its own role. Everyone kept their access.\n-# Smaller games add people to the channel directly, which leaves the 250 roles Discord allows for you.`,
   openedThread: (threadId: string, people: number, directoryId: string, channels: number) =>
-    `${channel(threadId)} opened as a private thread for ${plural(people, 'person', 'people')}, under ${channel(directoryId)}.\n-# This server uses ${channels} of the 500 channels Discord allows, and I leave the last 20 to you. It gets a channel when one frees up.`,
+    `${channel(threadId)} opened as a private thread for ${plural(people, 'person', 'people')}, under ${channel(directoryId)}.\n-# This server uses ${channels} of the 500 channels Discord allows, and the last 20 are left to you. It gets a channel when one frees up.`,
   movedToChannel: (channelId: string, players: number) =>
     `${channel(channelId)} has its own channel now that there is room. Its ${plural(players, 'player')} can already see it.\n-# The old thread stays readable and links to the channel.`,
   leftBehind: (into: string, from: string, userIds: string[], old: 'archive' | 'delete') => {
     const some = userIds.slice(0, 20).map((id) => `<@${id}>`);
     const more = userIds.length - some.length;
     const who = `${some.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
-    return `${channel(into)} is full, so these players could not move there: ${who}.\n-# They can still read ${channel(from)}, which ${old === 'delete' ? 'I archived instead of deleting it' : 'is archived'}. I try to add them again once a day.`;
+    return `${channel(into)} is full, so these players could not move there: ${who}.\n-# They can still read ${channel(from)}, which ${old === 'delete' ? 'was archived instead of deleted' : 'is archived'}. Adding them is tried again once a day.`;
   },
   alreadyBack: (name: string) => `**${mdName(name)}** is already back.`,
   back: (channelId: string, players: number) =>
@@ -250,7 +252,7 @@ export function deleteNoticeView(input: DeleteNoticeInput): MessageView {
 
   const date = `<t:${Math.floor(input.deleteOn.getTime() / 1000)}:D>`;
   const head = open
-    ? `### ${channels(due.length)} will be deleted\nOn ${date} I will delete ${due.length > 1 ? 'these' : 'this one'} and every message in ${due.length > 1 ? 'them' : 'it'}. That cannot be undone.`
+    ? `### ${channels(due.length)} will be deleted\nOn ${date}, ${due.length > 1 ? 'these' : 'this one'} and every message in ${due.length > 1 ? 'them' : 'it'} will be deleted. That cannot be undone.`
     : off && due.length
       ? '### Nothing will be deleted\nDeleting old archives has been switched off.'
       : gone.length
@@ -262,7 +264,7 @@ export function deleteNoticeView(input: DeleteNoticeInput): MessageView {
   if (saved.length) {
     children.push(
       text(
-        `**Keeping (${saved.length})**\n${names(saved)}\n-# I will not delete ${saved.length > 1 ? 'these' : 'this one'} unless someone changes that.`,
+        `**Keeping (${saved.length})**\n${names(saved)}\n-# ${saved.length > 1 ? 'These' : 'This one'} will not be deleted unless someone changes that.`,
       ),
     );
   }

@@ -57,7 +57,7 @@ export class Cards {
     return this.problem({
       guildId: game.guildId,
       subject: subjects.full(game.id),
-      text: `<#${game.channelId ?? game.threadId}> has as many people as I add to one channel. I will not add more by myself, but people can still join it.`,
+      text: `<#${game.channelId ?? game.threadId}> has reached the most people who are added automatically. Others can still join it themselves.`,
     });
   }
 

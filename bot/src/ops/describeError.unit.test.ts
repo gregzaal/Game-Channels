@@ -38,7 +38,7 @@ function fieldError(field: string, code: string): DiscordAPIError {
 describe('describeError', () => {
   it('maps a known Discord code to a plain hint plus the technical detail', () => {
     const out = describeError(apiError(50013, 'Missing Permissions'));
-    expect(out).toContain("I'm missing the permissions");
+    expect(out).toContain('the bot is missing the permissions');
     expect(out).toContain('Discord error 50013: Missing Permissions');
   });
 

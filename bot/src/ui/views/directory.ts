@@ -36,7 +36,7 @@ const TOP = 5;
 export function directoryView(input: DirectoryInput, options: RenderOptions = {}): MessageView {
   const active = [...input.games].sort((a, b) => b.week - a.week || b.members - a.members);
   const head = [
-    `## Pick your games\nEvery game here has its own channel that only its players can see. Join the ones you like${(input.addsEveryone ?? true) ? ", or just start playing and I'll add you" : ''}.`,
+    `## Pick your games\nEvery game here has its own channel that only its players can see. Join the ones you like${(input.addsEveryone ?? true) ? ', or just start playing to be added automatically' : ''}.`,
     '### Popular this week',
   ] as const;
   const top = active.slice(0, TOP).map((g) => ({

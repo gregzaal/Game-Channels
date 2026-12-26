@@ -204,7 +204,7 @@ describe('managing a game', () => {
       expect(canWrite('factorio')).toBe(true);
       expect(world.viewers('factorio')).toEqual(factorio);
       const [problem] = (await world.games.status(GUILD)).problems;
-      expect(problem!.text).toContain('could not archive');
+      expect(problem!.text).toContain('could not be archived');
     });
   });
 

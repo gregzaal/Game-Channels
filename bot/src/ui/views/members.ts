@@ -32,7 +32,7 @@ export interface JoinedInput {
 export function joinedView({ game, result }: JoinedInput): MessageView {
   if (result === 'left') {
     return message([
-      text(`You left **${mdName(game.name)}**. I will not add you again unless you rejoin.`),
+      text(`You left **${mdName(game.name)}**. You will not be added again unless you rejoin.`),
       row(button(ids.dir.rejoin(game.id), 'Rejoin'), button(ids.dir.mine(), 'My games')),
     ]);
   }
@@ -67,11 +67,11 @@ export function chosenView(input: ChosenInput): MessageView {
   if (leftNames.length) {
     const those = leftNames.length > 1 ? 'those' : 'that';
     lines.push(
-      `Left ${fitList(leftNames.map(mdName), half)}. I will not add you to ${those} again unless you rejoin.`,
+      `Left ${fitList(leftNames.map(mdName), half)}. You will not be added to ${those} again unless you rejoin.`,
     );
   }
   if (failedNames.length) {
-    lines.push(`I could not change ${fitList(failedNames.map(mdName), half)} just now.`);
+    lines.push(`${fitList(failedNames.map(mdName), half)} could not be changed just now.`);
   }
   return message([text(lines.join('\n') || 'Nothing changed.')]);
 }
@@ -136,7 +136,7 @@ export function myGamesView(input: MyGamesInput): MessageView {
     );
   }
   if (left.length) {
-    children.push(separator(), text('### Games you left\nI will not add you to these again.'));
+    children.push(separator(), text('### Games you left\nYou will not be added to these again.'));
     for (const g of left.slice(0, MY_LEFT)) {
       children.push(section(`**${mdName(g.name)}**`, button(ids.my.rejoin(g.id), 'Rejoin')));
     }
@@ -148,13 +148,13 @@ export function myGamesView(input: MyGamesInput): MessageView {
     separator(),
     section(
       autoAdd
-        ? '**Automatic adding is on**\n-# I add you to a channel when Discord shows you playing its game. I keep the date you last played it for 7 days.'
-        : '**Automatic adding is off**\n-# I do not record what you play, and what I had is deleted. You can still join channels yourself.',
+        ? '**Automatic adding is on**\n-# You are added to a channel when Discord shows you playing its game. The date you last played it is kept for 7 days.'
+        : '**Automatic adding is off**\n-# What you play is not recorded, and what was recorded is deleted. You can still join channels yourself.',
       button(ids.my.auto(!autoAdd), autoAdd ? 'Turn off' : 'Turn on'),
     ),
     row(
       button(ids.dir.choose(), 'Choose games', 'primary'),
-      linkButton('What I store', input.privacyUrl),
+      linkButton('What is stored', input.privacyUrl),
     ),
   );
   return message([container(ACCENT, ...children)]);
@@ -171,7 +171,7 @@ export function leaveAskView({ game, directoryChannelId }: LeaveAskInput): Messa
   const again = directoryChannelId ? `in ${channel(directoryChannelId)}` : 'with /join';
   return message([
     text(
-      `Leave **${mdName(game.name)}**? The ${place} disappears from your list and I will not add you again.\n-# You can rejoin any time ${again}.`,
+      `Leave **${mdName(game.name)}**? The ${place} disappears from your list and you will not be added again.\n-# You can rejoin any time ${again}.`,
     ),
     row(button(ids.leave.yes(game.id), 'Leave', 'danger'), button(ids.leave.no(), 'Stay')),
   ]);
@@ -202,7 +202,7 @@ export function introView({ game, text: template }: IntroInput): MessageView {
 export function notTrackedView(): MessageView {
   return message([
     text(
-      'I will not track what you play in this server any more, or add you to channels. What I had on what you played is deleted.\n-# You stay in the channels you are in, and can still join others yourself.',
+      'What you play in this server is not tracked any more, and you will not be added to channels automatically. What was recorded is deleted.\n-# You stay in the channels you are in, and can still join others yourself.',
     ),
     row(button(ids.my.auto(true), 'Track me again'), button(ids.dir.mine(), 'My games')),
   ]);
@@ -265,13 +265,13 @@ export function joinResultView(result: JoinResult): MessageView {
     return message([text(`${name} is getting its channel. You will be in it once it exists.`)]);
   }
   if (result.result === 'full') {
-    return message([text(`The channel for ${name} is full, so I could not add you.`)]);
+    return message([text(`The channel for ${name} is full, so you could not be added.`)]);
   }
   return message([
     text(
       result.problem === 'permissions'
-        ? `I am missing a permission in this server. I will add you to ${name} once it is back.`
-        : `Discord is not answering properly. I will add you to ${name} as soon as it does.`,
+        ? `The bot is missing a permission in this server. You will be added to ${name} once it is back.`
+        : `Discord is not answering properly. You will be added to ${name} as soon as it does.`,
     ),
   ]);
 }
@@ -282,7 +282,7 @@ export function leaveResultView(result: LeaveResult): MessageView {
   if (result.result === 'failed') {
     return message([
       text(
-        `You left **${mdName(result.name)}**. Discord has not let me remove you yet, and I will as soon as it does.`,
+        `You left **${mdName(result.name)}**. The channel disappears from your list as soon as Discord allows it.`,
       ),
     ]);
   }
@@ -290,7 +290,7 @@ export function leaveResultView(result: LeaveResult): MessageView {
   return message([
     text(
       result.result === 'left'
-        ? `You left ${name}. I will not add you again unless you rejoin.`
+        ? `You left ${name}. You will not be added again unless you rejoin.`
         : `You are not in ${name}.`,
     ),
   ]);

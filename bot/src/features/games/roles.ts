@@ -276,7 +276,7 @@ export class RoleWork {
     const text =
       why === 'deleted'
         ? `The role for ${place(game)} was deleted. Everyone who was in the game is being added to its channel directly instead.`
-        : `The role for ${place(game)} is above mine, so I can not give it to anyone. I add people to the channel directly instead. You can delete the role.`;
+        : `The role for ${place(game)} is above the bot's own role, so it cannot be given to anyone. People are added to the channel directly instead. You can delete the role.`;
     await this.cards.note(game.guildId, noteView({ text, manageGameId: game.id }));
   }
 }

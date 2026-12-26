@@ -19,8 +19,8 @@ const DISCORD_CODE_HINTS: Record<number, string> = {
   30013: "this server has hit Discord's channel limit",
   30060: "that channel has hit Discord's limit of 1000 permission overrides",
   30005: "this server has hit Discord's limit of 250 roles",
-  50001: "I don't have access to that resource",
-  50013: "I'm missing the permissions Discord needs for that",
+  50001: 'the bot has no access to that',
+  50013: 'the bot is missing the permissions Discord needs for that',
   50035: 'Discord rejected the request as invalid',
 };
 

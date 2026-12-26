@@ -238,7 +238,7 @@ describe('/setup', () => {
 
   it('shows no empty list while it does not know who is playing', async () => {
     const unsynced = setup({ presence: { isSynced: () => false } });
-    expect((await unsynced.run('button', ids.setup.preview())).said()).toContain('still reading');
+    expect((await unsynced.run('button', ids.setup.preview())).said()).toContain('Still reading');
     const silent = setup({ detector: { playingNow: () => Promise.reject(new Error('x')) } });
     expect((await silent.run('button', ids.setup.preview())).said()).toContain('which role');
   });
@@ -322,7 +322,7 @@ describe('/addgame', () => {
     expect(known.said()).not.toContain('do not know');
     await t.run('command', 'addgame', { values: ['blender'] });
     const odd = await t.run('command', 'addgame', { values: ['Zorblax'] });
-    expect(odd.said()).toContain('I do not know this game');
+    expect(odd.said()).toContain('This game is not known yet');
     expect(addGame.mock.calls.map(([i]) => i.catalogueId)).toEqual([1, 2, 77]);
 
     addGame.mock.calls[0]![0].onDone!({
@@ -403,7 +403,7 @@ describe('/addgame for everyone else', () => {
   it('asks the admins, and never makes anything', async () => {
     const { t, addGame, ask } = start();
     const said = (await t.run('command', 'addgame', { ...nobody, values: ['factorio'] })).said();
-    expect(said).toContain('I asked the admins to give **Factorio** a channel');
+    expect(said).toContain('The admins were asked to give **Factorio** a channel');
     expect(said).toContain('You can make 2 more requests for now');
     expect(ask).toHaveBeenCalledWith(
       { guildId: GUILD, userId: USER },

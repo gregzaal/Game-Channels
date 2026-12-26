@@ -83,7 +83,8 @@ const TEXT = {
   outdated: 'This is out of date. Run the command again.',
   noPermission: "You don't have permission to do that.",
   notAllowed: "Game Channels isn't available in this server.",
-  paused: 'I hit repeated errors in this server, so I paused for a moment. Try again in a minute.',
+  paused:
+    'There were repeated errors in this server, so commands are paused for a moment. Try again in a minute.',
 };
 
 export class InteractionRouter {
@@ -208,7 +209,7 @@ export class InteractionRouter {
     if (err instanceof DiscordAPIError) {
       return `That didn't work. Discord's answer: ${describeError(err)}. Reference: ${reference}`;
     }
-    return `Something went wrong on my side. Try again in a moment. Reference: ${reference}`;
+    return `Something went wrong. Try again in a moment. Reference: ${reference}`;
   }
 
   private async autocomplete(interaction: AutocompleteInteraction): Promise<void> {

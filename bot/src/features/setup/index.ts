@@ -107,15 +107,11 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
 
   const preview = async (guildId: string, key: string, chosen: Set<number> | null) => {
     if (!deps.presence.isSynced(guildId)) {
-      throw new UserFacingError(
-        "I'm still reading who is playing what here. Try again in a minute.",
-      );
+      throw new UserFacingError('Still reading who is playing what here. Try again in a minute.');
     }
     const { threshold } = await read(guildId);
     const playing = await deps.detector.playingNow(guildId).catch(() => {
-      throw new UserFacingError(
-        "Discord didn't tell me who has which role. Try again in a minute.",
-      );
+      throw new UserFacingError('Discord did not say who has which role. Try again in a minute.');
     });
     const plan = planPreview({
       playing: playing.map(({ gameId, userId }) => ({
@@ -291,7 +287,7 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
       {
         definition: new SlashCommandBuilder()
           .setName('welcome-message')
-          .setDescription('Change what I say when I add someone to a channel')
+          .setDescription('Change the message for people who are added to a channel')
           .setContexts(InteractionContextType.Guild)
           .setDefaultMemberPermissions(permissions)
           .toJSON(),

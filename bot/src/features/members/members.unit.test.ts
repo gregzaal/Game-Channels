@@ -89,7 +89,7 @@ describe('/dont-track-me', () => {
       { guildId: GUILD, userId: '200000000000000001' },
       false,
     );
-    expect(said).toContain('will not track');
+    expect(said).toContain('is not tracked any more');
     expect(said).toContain(ids.my.auto(true));
   });
 });

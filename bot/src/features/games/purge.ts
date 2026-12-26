@@ -323,7 +323,7 @@ export class Purge implements OperationRunner {
     }
     if (await updates.latestAbout(guildId, 'space', 'archives')) return;
     const { update } = await updates.open({ guildId, kind: 'space', subject: 'archives' });
-    const text = `This server uses ${channels} of the 500 channels Discord allows, and ${archived} of them are archived games. I can delete archives once they are old enough, and I always say so 30 days before. You choose that in **/setup**, under **Space**.\n-# I only say this once.`;
+    const text = `This server uses ${channels} of the 500 channels Discord allows, and ${archived} of them are archived games. Archives can be deleted once they are old enough, always with a notice 30 days before. You choose that in **/setup**, under **Space**.\n-# This message only comes once.`;
     await updates.resolve(update.id, 'info');
     await cards.note(guildId, noteView({ text }));
   }

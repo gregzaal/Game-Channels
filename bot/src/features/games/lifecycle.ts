@@ -491,7 +491,7 @@ export class ArchiveChannel extends Mover {
       await cards.problem({
         guildId: op.guildId,
         subject: subjects.game(game.id),
-        text: `I could not archive <#${placeOf(game)}>. ${advice(reason, 'archive')}`,
+        text: `<#${placeOf(game)}> could not be archived. ${advice(reason, 'archive')}`,
       });
       await games.update(game.id, { state: 'active', preArchive: null });
     }
@@ -505,7 +505,7 @@ const happened = (op: OperationRow, what: string): boolean =>
 
 const advice = (reason: string, again: string): string =>
   reason === 'forbidden'
-    ? `Give me **Manage Channels** and **Manage Permissions** there, then ${again} it again with /managegame.`
+    ? `Give the bot **Manage Channels** and **Manage Permissions** there, then ${again} it again with /managegame.`
     : `Discord refused it. You can ${again} it again with /managegame.`;
 
 const restoreSchema = roomSchema.extend({
@@ -685,7 +685,7 @@ export class RestoreChannel extends Mover {
       await cards.problem({
         guildId: op.guildId,
         subject: subjects.game(game.id),
-        text: `I could not bring back <#${placeOf(game)}>. ${advice(reason, 'restore')}`,
+        text: `<#${placeOf(game)}> could not be brought back. ${advice(reason, 'restore')}`,
       });
       const archivedAt = game.archivedAt ?? ctx.now();
       await ctx.deps.games.update(game.id, { state: 'archived', archivedAt });
@@ -733,7 +733,7 @@ export class DeleteGame implements OperationRunner {
     const { ctx, cards } = this.d;
     const game = await this.gameOf(op);
     if (game?.state !== 'removed') return;
-    const text = `I could not delete <#${placeOf(game)}>, so please delete it yourself. I do not manage it any more.`;
+    const text = `<#${placeOf(game)}> could not be deleted, so please delete it yourself. It is not managed any more.`;
     await cards.note(op.guildId, noteView({ text }));
     await ctx.deps.games.remove(game.id);
     ctx.changed(op.guildId);

@@ -244,7 +244,7 @@ describe('buttons', () => {
     for (let n = 0; n < 2; n += 1) {
       const off = await t.run('button', ids.my.stop());
       expect(off.how()).toEqual(['reply']);
-      expect(off.said()).toContain('will not track');
+      expect(off.said()).toContain('is not tracked any more');
       expect(t.autoAdd()).toBe(false);
     }
     expect(t.mine.has(1)).toBe(true);

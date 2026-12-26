@@ -453,7 +453,7 @@ export class Games implements GamesService, ManageService {
     await this.cards.problem({
       guildId,
       subject: subjects.game(game.id),
-      text: `Something went wrong while I was changing ${nameOf(game)}, so I stopped. Look at it with /managegame, and try again there if it is not as it should be.`,
+      text: `Something went wrong while ${nameOf(game)} was being changed, so the change was stopped. Look at it with /managegame, and try again there if it is not as it should be.`,
     });
   }
 
@@ -495,7 +495,7 @@ export class Games implements GamesService, ManageService {
     await this.cards.problem({
       guildId,
       subject: subjects.directory,
-      text: `**${DIRECTORY}** was deleted. Should I make a new one, or do without it?`,
+      text: `**${DIRECTORY}** was deleted. Make a new one, or do without it?`,
       choices: 'removed',
     });
   }
@@ -775,7 +775,7 @@ export class Games implements GamesService, ManageService {
         await this.cards.note(
           op.guildId,
           noteView({
-            text: `I am switched on, and ${plural(made, 'game')} ${made === 1 ? 'has' : 'have'} a channel now.${
+            text: `Game Channels is switched on, and ${plural(made, 'game')} ${made === 1 ? 'has' : 'have'} a channel now.${
               failed > 0 ? ` ${failed} more could not get one. /setup says why.` : ''
             }`,
           }),
@@ -819,7 +819,7 @@ export class Games implements GamesService, ManageService {
     }
     if (existing?.state === 'creating' && (channelId || roleId)) {
       if (!(await this.useInstead(existing, payload))) {
-        const reason = `I am making a channel for **${mdName(existing.name)}** right now. Try again in a minute.`;
+        const reason = `A channel for **${mdName(existing.name)}** is being made right now. Try again in a minute.`;
         return { result: 'channel_protected', reason };
       }
     }
@@ -915,12 +915,12 @@ export class Games implements GamesService, ManageService {
           : channelId === special.publicUpdates || channelId === special.safetyAlerts
             ? 'is where Discord sends notices to your moderators'
             : channelId === updatesChannelId
-              ? 'is where I post updates for admins'
+              ? 'is where updates for admins are posted'
               : used
                 ? 'is where people pick their games'
                 : null;
     if (what) {
-      const reason = `<#${channelId}> ${what}, so I will not hide it from everyone else.`;
+      const reason = `<#${channelId}> ${what}, so it cannot be hidden from everyone else.`;
       return { result: 'channel_protected', reason };
     }
     const taken = (await games.list(guildId)).some(
@@ -934,18 +934,20 @@ export class Games implements GamesService, ManageService {
     const role = discord.cachedRoles(guildId)?.find((r) => r.id === roleId);
     const above = discord.isRoleAbove(guildId, roleId);
     const no = (reason: string): RoleCheck => ({ result: 'role_unusable', reason });
-    if (!role || above === null) return no('I cannot find that role.');
+    if (!role || above === null) return no('That role cannot be found.');
     if (roleId === guildId) return no('Everyone has that role, so the channel would be public.');
     if (role.managed) return no('That role belongs to a bot or an integration.');
     if (above) {
-      return no('That role is above mine, so I cannot give it to anyone. Move my role up first.');
+      return no(
+        "That role is above the bot's own role, so it cannot be given to anyone. Move the bot's role up first.",
+      );
     }
     if ((role.permissions & POWERS) !== 0n) {
-      return no('That role can moderate this server, and I would give it to everyone who plays.');
+      return no('That role can moderate this server, and everyone who plays would get it.');
     }
     const { trackRoleIds } = await this.ctx.settings(guildId);
     if (trackRoleIds.includes(roleId)) {
-      return no('That role decides whose games I look at, so I will not give it to anyone.');
+      return no('That role decides whose games are tracked, so it cannot be given to players.');
     }
     const other = (await games.list(guildId)).find((g) => g.roleId === roleId);
     return other ? no(`That role belongs to **${mdName(other.name)}**.`) : { result: 'ok' };
@@ -987,7 +989,7 @@ export class Games implements GamesService, ManageService {
       onMatchesChanged(guildId);
     }
     this.ctx.changed(guildId);
-    const text = `I do not track **${mdName(name)}** here any more. Chosen by <@${byUserId}>.\n-# /addgame brings it back.`;
+    const text = `**${mdName(name)}** is not tracked here any more. Chosen by <@${byUserId}>.\n-# /addgame brings it back.`;
     await this.cards.close(card, 'dismissed', byUserId, text);
     return { result: 'stopped', name };
   }
@@ -1008,7 +1010,7 @@ export class Games implements GamesService, ManageService {
     for (const row of await resources.list(guildId, 'directory_channel')) {
       await resources.update(guildId, 'directory_channel', row.ordinal, { managed: false });
     }
-    const text = `I do without **${DIRECTORY}** from now on. People can still use /join and /leave. Chosen by <@${byUserId}>.`;
+    const text = `There is no **${DIRECTORY}** from now on. People can still use /join and /leave. Chosen by <@${byUserId}>.`;
     await this.cards.close(card, 'dismissed', byUserId, text);
     return { result: 'stopped', name: DIRECTORY };
   }

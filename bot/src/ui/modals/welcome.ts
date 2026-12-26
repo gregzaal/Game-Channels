@@ -38,7 +38,7 @@ export function welcomeModal(input: Omit<WelcomeState, 'enabled'>): ModalBuilder
     label(
       'Only welcome people with these roles',
       roleFilter('wroles', input.roleIds),
-      'Leave empty to welcome everyone I add',
+      'Leave empty to welcome everyone who is added',
     ),
   ]);
 }

@@ -38,7 +38,9 @@ export async function setupHome(
     games.isDirectoryOff(guildId),
     games.space(guildId).catch((err: unknown) => {
       if (!(err instanceof ServerUnavailableError)) throw err;
-      throw new UserFacingError('Discord has not sent me this server yet. Try again in a minute.');
+      throw new UserFacingError(
+        'Discord has not sent the details of this server yet. Try again in a minute.',
+      );
     }),
   ]);
   return dashboardView(

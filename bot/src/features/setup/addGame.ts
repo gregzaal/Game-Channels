@@ -34,7 +34,7 @@ export interface AddGameDeps {
 const say = (content: string): MessageView => message([text(content)]);
 
 const refusal = (refused: { result: string; reason?: string }): string =>
-  refused.reason ?? 'I cannot use that channel. It may belong to another game.';
+  refused.reason ?? 'That channel cannot be used. It may belong to another game.';
 
 export function addGameParts(deps: AddGameDeps): {
   command: CommandHandler;
@@ -81,7 +81,7 @@ export function addGameParts(deps: AddGameDeps): {
     input: { name: string; channelId: string | null; roleId?: string | null },
   ): Promise<void> => {
     if ((await games.status(ctx.guildId)).state === 'new') {
-      throw new UserFacingError('I am not switched on here yet. Run /setup first.');
+      throw new UserFacingError('Game Channels is not switched on here yet. Run /setup first.');
     }
     const known = await gameCalled(nameOf(input.name));
     if (input.channelId) {
@@ -109,7 +109,7 @@ export function addGameParts(deps: AddGameDeps): {
       onDone: (outcome) => {
         const view = outcome.ok
           ? addedView(outcome.game, outcome.isIn)
-          : say(`I could not make a channel for **${name}**. /setup says why.`);
+          : say(`The channel for **${name}** could not be made. /setup says why.`);
         respond
           .reply(view)
           .catch((err: unknown) => logger.debug({ err }, 'could not say that a channel is ready'));
@@ -137,7 +137,7 @@ export function addGameParts(deps: AddGameDeps): {
           say(
             `${input.channelId ? `Setting up ${channel(input.channelId)}` : result.restoring ? 'Bringing back the channel' : 'Making a channel'} for **${name}**.${
               known.kind === 'unknown'
-                ? '\n-# I do not know this game yet. If its name is not spelled as Discord shows it, I can not see who plays it.'
+                ? '\n-# This game is not known yet. If its name is not spelled as Discord shows it, nobody can be seen playing it.'
                 : ''
             }`,
           ),

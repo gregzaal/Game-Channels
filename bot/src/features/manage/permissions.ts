@@ -111,7 +111,7 @@ export class CardPermissions {
       // An old answer is better than none. With none, this is said to the person and
       // doesn't count as a failure of the server, or presses could pause it.
       if (kept) return kept.value;
-      throw new UserFacingError('I could not check your permissions. Try again in a moment.');
+      throw new UserFacingError('Your permissions could not be checked. Try again in a moment.');
     }
   }
 }

@@ -378,7 +378,7 @@ describe('public cards', () => {
     for (const [action, words, undo] of [
       ['create', 'Approved by', false],
       ['later', `<@${snowflake(3)}> not for 7 days`, true],
-      ['never', 'take requests for it', true],
+      ['never', 'nobody can ask for one', true],
     ] as const) {
       const t = setup();
       t.card.asked = [snowflake(3)];
@@ -412,7 +412,9 @@ describe('public cards', () => {
 
   it('answers a problem card once', async () => {
     const t = setup();
-    expect((await t.run('button', ids.problem.stop(9), PUBLIC)).said()).toContain('no longer');
+    expect((await t.run('button', ids.problem.stop(9), PUBLIC)).said()).toContain(
+      'not managed any more',
+    );
     expect((await t.run('button', ids.problem.recreate(9), PUBLIC)).how()).toEqual(['reply']);
   });
 
@@ -566,7 +568,7 @@ describe('who may press', () => {
     const t = testRouter([...manage.features, other]);
     for (let n = 0; n < 8; n += 1) {
       const sent = await t.run('button', ids.problem.recreate(1));
-      expect(sent.said()).toContain('could not check your permissions');
+      expect(sent.said()).toContain('permissions could not be checked');
     }
     expect((await t.run('button', 'gc:x:ok')).said()).toContain('fine');
     expect(t.dispatcher.trippedCount()).toBe(0);

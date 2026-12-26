@@ -14,7 +14,7 @@ export function oldArchivesModal(input: { deleteArchivedAfterDays: number | null
   const current = String(input.deleteArchivedAfterDays ?? 'never');
   return modal(ids.setup.savePurge(), 'Old archives', [
     text(
-      'Archived channels count towards the 500 that Discord allows. I never delete one with messages in it unless you choose to here.\nI list each one in the updates channel 30 days before, with a button to keep it.',
+      'Archived channels count towards the 500 that Discord allows. One with messages in it is never deleted unless you choose to here.\nEach one is listed in the updates channel 30 days before, with a button to keep it.',
     ),
     label(
       'Delete archived channels',

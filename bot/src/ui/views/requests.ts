@@ -43,15 +43,15 @@ export function askView(answer: AskAnswer): MessageView {
   switch (answer.kind) {
     case 'sent':
       return say(
-        `I asked the admins to give ${name} a channel. If they do, I will add you and mention you there.${more(answer.left)}`,
+        `The admins were asked to give ${name} a channel. If they do, you will be added and mentioned there.${more(answer.left)}`,
       );
     case 'archived':
       return say(
-        `I asked the admins to bring back the channel for ${name}. It is archived and its messages are kept. If they agree, I will add you and mention you there.${more(answer.left)}`,
+        `The admins were asked to bring back the channel for ${name}. It is archived and its messages are kept. If they agree, you will be added and mentioned there.${more(answer.left)}`,
       );
     case 'joined':
       return say(
-        `${name} has already been asked for. I added your name, so you will be added too if the admins agree.\n-# This does not use one of your requests.`,
+        `${name} has already been asked for. Your name is on the request now, so you will be added too if the admins agree.\n-# This does not use one of your requests.`,
       );
     case 'again':
       return say(`You already asked for ${name}. The admins have not answered yet.`);
@@ -65,7 +65,7 @@ export function askView(answer: AskAnswer): MessageView {
         `${name} already has a channel, and you are in it: ${channel(answer.game.channelId)}`,
       );
     case 'making':
-      return say(`The channel for ${name} is being made. I will add you when it is ready.`);
+      return say(`The channel for ${name} is being made. You will be added when it is ready.`);
     case 'later':
       return say(`The admins said not now to ${name}. You can ask for it ${inTime(answer.until)}.`);
     case 'wait':
@@ -175,7 +175,7 @@ export const requestCopy = {
     }`;
   },
   never: (name: string, byUserId: string) =>
-    `I will not make a channel for **${mdName(name)}** or take requests for it. Set by ${user(byUserId)}.`,
+    `**${mdName(name)}** will not get a channel, and nobody can ask for one. Set by ${user(byUserId)}.`,
   merged: (name: string, into: string, channelId: string, byUserId: string, asked: number) =>
     `**${mdName(name)}** now counts as **${mdName(into)}**. Set by ${user(byUserId)}. ${wereAdded(asked)} to ${channel(channelId)}.`,
   /** When an answer was cut short after they were added. */

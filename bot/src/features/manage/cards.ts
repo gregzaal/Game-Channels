@@ -75,7 +75,7 @@ const noRoom = ({ into, people, room }: { into: GameRef; people: number; room: n
   manageCopy.noRoom(into.channelId, people, room);
 
 const failed = (name: string): string =>
-  `I could not do that for **${mdName(name)}** just now. Try again in a moment.`;
+  `That could not be done for **${mdName(name)}** just now. Try again in a moment.`;
 
 export function cardFeatures(deps: ManageDeps): Feature[] {
   const { service } = deps;
@@ -183,7 +183,7 @@ export function cardFeatures(deps: ManageDeps): Feature[] {
       const content =
         result.result === 'started'
           ? `${name} is getting a new channel.`
-          : `I no longer manage ${name}.`;
+          : `${name} is not managed any more.`;
       await respond.update(noteView({ text: `${content} Chosen by ${user(byUserId)}.` }));
     });
 
