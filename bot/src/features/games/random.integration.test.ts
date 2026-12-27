@@ -51,7 +51,7 @@ describe('months in a small server, with every limit within reach', () => {
   afterAll(async () => env?.stop());
 
   // Seeds that get to all of it: roles, a second category, a channel made again and one moved by hand.
-  it.each([6, 7, 8, 10, 11, 14, 15, 16])(
+  it.each([6, 7, 8, 10, 11, 14, 15, 16, 24])(
     'ends well, whatever happens (%i)',
     async (seed) => {
       const world = await World.create(db, { games: GAMES });
@@ -146,8 +146,9 @@ describe('months in a small server, with every limit within reach', () => {
           return world.guild.byHand(() => world.guild.deleteChannel(place));
         }
         if (what === 24 && some.channelId && world.guild.channels.has(some.channelId)) {
-          // Into any category, also the one for archives, or out of all of them.
-          const homes = [null, ...world.categories().map((c) => c.id)];
+          // Into any category with room, also the one for archives, or out of all of them.
+          const ids = world.categories().map((c) => c.id);
+          const homes = [null, ...ids.filter((id) => world.guild.childrenOf(id).length < 3)];
           const parentId = homes[next(homes.length)]!;
           seen.moved += 1;
           return world.guild.byHand(() => {

@@ -469,7 +469,11 @@ export class CreateChannel implements OperationRunner {
         await roles.explain(game, 'above');
         return next('members', { ...payload, role: undefined });
       default:
-        return next('members', { ...payload, role: undefined });
+        // One that an admin chose, for a game that was in a thread, has holders of its own.
+        return next(game.roleBy === 'person' ? 'holders' : 'members', {
+          ...payload,
+          role: undefined,
+        });
     }
   }
 

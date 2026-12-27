@@ -383,6 +383,29 @@ describe('ways into a game', () => {
       await everythingIsSettled(3);
     });
 
+    it("counts the holders of an admin's role as players once it has a channel", async () => {
+      await overflow();
+      const [holder] = world.people(1, 40);
+      const roleId = world.guild.byHand(() => {
+        const role = world.guild.createRole('Crew');
+        world.guild.grantRole(holder!, role);
+        return role;
+      });
+      const game = { guildId: GUILD, catalogueId: 3, name: 'Celeste', roleId };
+      await world.act((g) => g.addGame(game));
+      await world.games.settled();
+      expect(await world.game(3)).toMatchObject({ accessMode: 'thread', roleId });
+      world.flags = {
+        ...world.flags,
+        [RUNTIME_FLAGS.THREADS_FROM]: 7,
+        [RUNTIME_FLAGS.CHANNELS_BELOW]: 6,
+      };
+      await world.daily();
+      expect(await world.game(3)).toMatchObject({ accessMode: 'role', roleId });
+      expect(await world.state(holder!, 3)).toBe('joined');
+      await everythingIsSettled(3);
+    });
+
     it('says what it needs when it can not use threads', async () => {
       world = await World.create(db);
       world.flags = {
