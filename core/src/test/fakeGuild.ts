@@ -112,7 +112,10 @@ export class FakeGuild {
 
   private id(): string {
     const n = this.nextId++;
-    return this.now ? String((BigInt(this.now() - 1_420_070_400_000) << 22n) + BigInt(n)) : `${n}`;
+    if (!this.now) return `${n}`;
+    // No two servers share an id in Discord, also not for things made in the same moment.
+    const server = ((BigInt(this.guildId) >> 22n) % 40n) * 100_000n;
+    return String((BigInt(this.now() - 1_420_070_400_000) << 22n) + server + BigInt(n));
   }
 
   /** Something a person does by hand. Free, and held to the same ceilings. */
