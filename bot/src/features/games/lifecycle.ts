@@ -28,7 +28,7 @@ import type { PermissionCheck } from './permissions.js';
 import type { Placement } from './placement.js';
 import type { Players } from './players.js';
 import type { Suggestions } from './suggestions.js';
-import { isRoleShared, roleProgressSchema, type RoleWork } from './roles.js';
+import { deleteRole, roleProgressSchema, type RoleWork } from './roles.js';
 import type { Threads } from './threads.js';
 
 const GATE_MS = 15_000;
@@ -438,6 +438,7 @@ export class ArchiveChannel extends Mover {
     if (payload.undoOf === undefined) {
       const state = payload.by === 'quiet' ? 'dormant' : 'removed';
       await games.update(game.id, { ...WITHOUT_CHANNEL, state });
+      await dropRole(ctx, game);
     } else {
       await updates.reopen(payload.undoOf);
       await games.remove(game.id);
@@ -742,13 +743,16 @@ export class DeleteGame implements OperationRunner {
   }
 }
 
-/** Deletes the bot's role for a game that is over. One it may not delete is left alone. */
-export async function deleteRole(ctx: GamesContext, game: GuildGameRow): Promise<void> {
-  const { discord, logger } = ctx.deps;
-  if (!game.roleId || game.roleBy !== 'bot' || (await isRoleShared(ctx, game))) return;
-  const result = await discord.deleteRole(game.guildId, game.roleId, 'Its game is gone');
-  if (result.ok || result.failure.kind === 'missing') return;
-  logger.info({ guildId: game.guildId, failure: result.failure }, 'left a role behind');
+/**
+ * Deletes the role of a game that lost its channel for good, which has to be saved already.
+ * The regular pass tries again when this doesn't get to its end.
+ */
+export async function dropRole(ctx: GamesContext, game: GuildGameRow): Promise<void> {
+  if (!game.roleId || game.roleBy !== 'bot') return;
+  // On hold, the old bot could still need it.
+  if (game.source === 'import' && (await ctx.policy()).hold) return;
+  await deleteRole(ctx, game);
+  await ctx.deps.games.update(game.id, { roleId: null });
 }
 
 const people = z.array(z.object({ userId: z.string(), source: z.enum(MEMBERSHIP_SOURCES) }));

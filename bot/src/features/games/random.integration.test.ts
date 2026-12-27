@@ -50,14 +50,15 @@ describe('months in a small server, with every limit within reach', () => {
   });
   afterAll(async () => env?.stop());
 
-  it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+  // Seeds that get to all of it: roles, threads, a second category, and a channel made again.
+  it.each([5, 6, 7, 8, 11, 14, 23, 38])(
     'ends well, whatever happens (%i)',
     async (seed) => {
       const world = await World.create(db, { games: GAMES });
       world.flags = LIMITS;
       await world.directory();
       const next = numbers(seed);
-      const seen = { role: 0, thread: 0, archived: 0, categories: 0 };
+      const seen = { recreated: 0, role: 0, thread: 0, archived: 0, categories: 0 };
       const history: string[] = [];
       let made = 0;
       const theirs = (name: string) => {
@@ -80,7 +81,7 @@ describe('months in a small server, with every limit within reach', () => {
         const who = world.person(1 + next(PEOPLE));
         const rows = await world.repos.games.list(GUILD);
         const some = rows[next(rows.length || 1)];
-        const what = next(24);
+        const what = next(25);
         history.push(`${what}:${game}:${some?.id}`);
         if (what < 7 || !some) {
           return world.plays(world.people(2 + next(7), 1 + next(PEOPLE - 8)), game);
@@ -131,9 +132,17 @@ describe('months in a small server, with every limit within reach', () => {
           const into = rows[next(rows.length)]!;
           return void (await world.act((g) => g.merge(GUILD, some.id, into.id, 'delete')));
         }
+        const place = some.channelId ?? some.threadId;
+        if (
+          what === 23 &&
+          place &&
+          (world.guild.channels.has(place) || world.guild.threads.has(place))
+        ) {
+          return world.guild.byHand(() => world.guild.deleteChannel(place));
+        }
         return world.advance(HOUR);
       };
-      for (let i = 0; i < 70; i++) {
+      for (let i = 0; i < 90; i++) {
         // Every fifth step, the bot dies somewhere in it.
         if (next(5) === 0) world.crash(1 + next(60), next(2) === 0 ? 'before' : 'after');
         await step().catch(() => undefined);
@@ -148,11 +157,23 @@ describe('months in a small server, with every limit within reach', () => {
         }
         seen.categories = Math.max(seen.categories, world.categories().length);
       }
+      const twoDays = async () => {
+        for (let i = 0; i < 4; i++) {
+          await world.advance(12 * HOUR);
+          await world.daily();
+        }
+      };
       await world.restart();
-      for (let i = 0; i < 4; i++) {
-        await world.advance(12 * HOUR);
-        await world.daily();
+      await twoDays();
+      // Whoever deleted a channel by hand wants it back after all.
+      for (const { id } of await world.repos.games.list(GUILD, ['removed'])) {
+        const card = await world.repos.updates.findOpen(GUILD, 'problem', `guild_game:${id}`);
+        if (!card) continue;
+        const input = { guildId: GUILD, updateId: card.id, byUserId: world.person(1) };
+        await world.act((g) => g.resolveRemoved({ ...input, choice: 'recreate' }));
+        seen.recreated += 1;
       }
+      await twoDays();
       const at = `seed ${seed}: ${history.join(' ')}`;
       await expectHealthy(world, at);
       expect(world.leaks, at).toEqual([]);
@@ -162,6 +183,7 @@ describe('months in a small server, with every limit within reach', () => {
       // Otherwise this run says nothing about them.
       expect(seen.role, at).toBeGreaterThan(0);
       expect(seen.categories, at).toBeGreaterThan(1);
+      expect(seen.recreated, at).toBeGreaterThan(0);
       world.games.stop();
     },
     300_000,

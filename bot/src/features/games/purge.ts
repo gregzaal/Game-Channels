@@ -21,9 +21,10 @@ import type { Cards } from './cards.js';
 import type { GamesContext } from './context.js';
 import { markOf } from './discordActions.js';
 import type { OperationEngine, OperationRunner, StepResult } from './engine.js';
-import { deleteRole, isReadOnly, stateWithoutArchive, WITHOUT_CHANNEL } from './lifecycle.js';
+import { isReadOnly, stateWithoutArchive, WITHOUT_CHANNEL } from './lifecycle.js';
 import type { PermissionCheck } from './permissions.js';
 import type { Placement } from './placement.js';
+import { deleteRole } from './roles.js';
 
 const DAY_MS = 86_400_000;
 /** Far more than can matter: each names up to 25 games, and there is one a day at most. */

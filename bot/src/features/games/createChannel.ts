@@ -24,7 +24,7 @@ import { introductionOf } from './introductions.js';
 import type { PermissionCheck } from './permissions.js';
 import type { PlacedPlan, Placement } from './placement.js';
 import type { Players } from './players.js';
-import { roleProgressSchema, type RoleBudget, type RoleWork } from './roles.js';
+import { deleteRole, roleProgressSchema, type RoleBudget, type RoleWork } from './roles.js';
 import type { Suggestions } from './suggestions.js';
 import type { Threads } from './threads.js';
 import type { Welcome } from './welcome.js';
@@ -173,6 +173,8 @@ export class CreateChannel implements OperationRunner {
     const { guildId } = game;
     const { adoptRoleId } = payload;
     if (adoptRoleId && game.roleId !== adoptRoleId) {
+      // The one from before its channel was deleted, which nobody would know of any more.
+      await deleteRole(ctx, game);
       const change = { roleId: adoptRoleId, roleBy: 'person', accessMode: 'role' } as const;
       await ctx.deps.games.update(game.id, change);
       Object.assign(game, change);
@@ -450,14 +452,16 @@ export class CreateChannel implements OperationRunner {
     payload: Payload,
   ): Promise<StepResult> {
     const { ctx, roles } = this.d;
-    const turn = await roles.promote(game, payload.role ?? roleProgressSchema.parse({}), (role) =>
+    const progress = payload.role ?? roleProgressSchema.parse({});
+    const turn = await roles.promote(game, progress, (role) =>
       ctx.deps.operations.savePayload(op.id, { ...payload, role }),
     );
     switch (turn.kind) {
       case 'more':
         return next('promote', { ...payload, role: turn.progress });
       case 'gone':
-        await this.d.onGone(game);
+        await roles.finishMaking(game, progress);
+        await this.d.onGone((await ctx.deps.games.get(game.guildId, game.id)) ?? game);
         return { kind: 'cancelled', reason: 'the channel was deleted' };
       case 'refused':
         await ctx.deps.games.update(game.id, { accessMode: 'direct', roleId: null, roleBy: 'bot' });

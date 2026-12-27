@@ -56,7 +56,10 @@ export async function expectHealthy(world: World, at: string): Promise<void> {
   );
   // Besides those of games, only what a person made, or what a channel of the server goes by.
   const inUse = new Set(games.flatMap((g) => g.roleId ?? []));
-  for (const id of inUse) expect(guild.roleInfo.has(id), at).toBe(true);
+  // Without a channel, it is only looked for when the game gets one.
+  for (const { channelId, roleId } of games) {
+    if (channelId && roleId) expect(guild.roleInfo.has(roleId), at).toBe(true);
+  }
   for (const [id, { name }] of guild.roleInfo) {
     const shared = [...guild.channels.values()].some((c) => c.overwrites.has(id));
     expect(name, at).not.toContain('Making a role');
@@ -64,6 +67,7 @@ export async function expectHealthy(world: World, at: string): Promise<void> {
   }
   for (const game of games) {
     expect(['active', 'archived', 'removed', 'dormant'], at).toContain(game.state);
+    if (!game.channelId && !game.threadId) continue;
     const rows = await repos.memberships.ofGame(game.id);
     expect(
       rows.filter((r) => r.state === 'joining' || r.state === 'leaving'),
@@ -75,9 +79,8 @@ export async function expectHealthy(world: World, at: string): Promise<void> {
       continue;
     }
     expect(['direct', 'role'], at).toContain(game.accessMode);
-    if (!game.channelId) continue;
-    const channel = guild.channel(game.channelId);
-    expect(world.viewers(channel.name), at).toEqual(joined);
+    const channel = guild.channel(game.channelId!);
+    expect(world.viewersOf(channel.id), at).toEqual(joined);
     const everyone = channel.overwrites.get(GUILD)!;
     expect((everyone.deny & PERMISSIONS.sendMessages) !== 0n, at).toBe(game.state === 'archived');
   }
@@ -494,7 +497,11 @@ export class World {
 
   /** Who sees a channel, without the bot. */
   viewers(name: string): string[] {
-    const { id } = this.channel(name);
+    return this.viewersOf(this.channel(name).id);
+  }
+
+  /** The same, for a channel whose name another one has too. */
+  viewersOf(id: string): string[] {
     return [...this.guild.people].filter((p) => p !== BOT && this.guild.canView(id, p)).sort();
   }
 

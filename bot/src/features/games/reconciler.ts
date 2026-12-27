@@ -12,7 +12,13 @@ import { subjects, type Cards } from './cards.js';
 import type { GamesContext, Policy } from './context.js';
 import type { ChannelInfo } from './discordActions.js';
 import type { OperationEngine } from './engine.js';
-import { nameOf, stateWithoutArchive, WITHOUT_CHANNEL, type Lifecycle } from './lifecycle.js';
+import {
+  dropRole,
+  nameOf,
+  stateWithoutArchive,
+  WITHOUT_CHANNEL,
+  type Lifecycle,
+} from './lifecycle.js';
 import type { PermissionCheck } from './permissions.js';
 import type { CategoryKind, Placement } from './placement.js';
 import type { Players } from './players.js';
@@ -461,6 +467,8 @@ export class Reconciler {
       } else if (idle && (game.state === 'archiving' || game.state === 'restoring')) {
         // Its work ended without an end. Open for its people is the safe way out.
         await this.d.lifecycle.restore(game, { by: 'person' });
+      } else if (idle && (await this.isRoleLeft(game))) {
+        await dropRole(ctx, game);
       }
     }
 
@@ -546,6 +554,14 @@ export class Reconciler {
     return hold && game.source === 'import';
   }
 
+  /** Whether the bot's role outlived the channel, and nobody is asked if they want a new one. */
+  private async isRoleLeft(game: GuildGameRow): Promise<boolean> {
+    if (game.state !== 'removed' && game.state !== 'dormant') return false;
+    if (!game.roleId || game.roleBy !== 'bot' || placeOf(game)) return false;
+    const { updates } = this.d.ctx.deps;
+    return !(await updates.findOpen(game.guildId, 'problem', subjects.game(game.id)));
+  }
+
   private roleIsGone({ guildId, roleId }: GuildGameRow): boolean {
     const roles = this.d.ctx.deps.discord.cachedRoleIds(guildId);
     return roleId !== null && roles !== null && !roles.has(roleId);
@@ -559,9 +575,10 @@ export class Reconciler {
     if (!game || !SETTLED.includes(game.state)) return;
     if (game.accessMode === 'thread') return this.inspectThread(game);
     if (!game.channelId) return;
-    if (this.roleIsGone(game) && (await this.roleLost(game))) return;
     const fresh = await discord.getChannel(guildId, game.channelId);
+    // First, because whoever deletes a channel may delete its role as well.
     if (!fresh.ok && fresh.failure.kind === 'missing') return this.gone(game);
+    if (this.roleIsGone(game) && (await this.roleLost(game))) return;
     if (!fresh.ok || fresh.value.hidden) {
       return cards.problem({
         guildId,
@@ -730,8 +747,8 @@ export class Reconciler {
   }
 
   /**
-   * A person deleted the channel. Asks what they want instead of making a new one. With an
-   * archive there is nothing to ask.
+   * A person deleted the channel. Asks what they want instead of making a new one, and keeps
+   * the role until they answer. With an archive there is nothing to ask.
    */
   async gone(game: GuildGameRow): Promise<void> {
     const { ctx, cards } = this.d;
@@ -739,7 +756,7 @@ export class Reconciler {
       const state = stateWithoutArchive(game);
       await ctx.deps.games.update(game.id, { ...WITHOUT_CHANNEL, state });
       ctx.changed(game.guildId);
-      return;
+      return dropRole(ctx, game);
     }
     const what = game.accessMode === 'thread' ? 'thread' : 'channel';
     await cards.problem({

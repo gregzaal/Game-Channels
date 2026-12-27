@@ -846,13 +846,30 @@ export class Games implements GamesService, ManageService {
     return { result: 'started', gameId: game.id, restoring };
   }
 
+  /**
+   * Nobody notices when the channel of a game that isn't managed any more is deleted, and an
+   * archive may have gone a moment ago. Without this, the game would try to use it again.
+   */
+  private async withoutLost(game: GuildGameRow): Promise<GuildGameRow> {
+    const { discord, games } = this.ctx.deps;
+    const { guildId, channelId, threadId } = game;
+    if (game.state !== 'removed' && game.state !== 'archived') return game;
+    const place = channelId
+      ? await discord.getChannel(guildId, channelId)
+      : threadId && (await discord.getThread(guildId, threadId));
+    if (!place || place.ok || place.failure.kind !== 'missing') return game;
+    await games.update(game.id, { ...WITHOUT_CHANNEL, state: 'removed' });
+    return { ...game, ...WITHOUT_CHANNEL, state: 'removed' };
+  }
+
   /** Gives a game a channel, whatever became of it before. */
   private async make(
     { guildId, catalogueId, name, source }: MakeInput,
     payload: { adoptChannelId?: string; adoptRoleId?: string } = {},
   ): Promise<Made> {
     const { games, updates, onMatchesChanged } = this.ctx.deps;
-    const existing = await games.matching(guildId, catalogueId);
+    const found = await games.matching(guildId, catalogueId);
+    const existing = found && (await this.withoutLost(found));
     if (!existing) {
       const { game } = await this.players.create({ guildId, catalogueId, name, source, payload });
       return { game, how: 'making' };
@@ -881,7 +898,10 @@ export class Games implements GamesService, ManageService {
     if (card) await this.cards.close(card, 'accepted', null, 'It is getting a channel.');
     if (adopts) await games.update(existing.id, WITHOUT_CHANNEL);
     const now = adopts ? { ...existing, channelId: null } : existing;
-    await this.players.restart(now, `added:${this.ctx.now().toISOString()}`, payload);
+    // Only an unfinished try can have left a channel. One that a game had is not looked for.
+    const search = existing.state === 'blocked';
+    const occasion = `added:${this.ctx.now().toISOString()}`;
+    await this.players.restart(now, occasion, { search, ...payload });
     onMatchesChanged(guildId);
     return { game: existing, how: 'making' };
   }
@@ -989,7 +1009,8 @@ export class Games implements GamesService, ManageService {
     if (!card || game?.state !== 'removed') return { result: 'already_resolved' };
     const { name } = game;
     if (choice === 'recreate') {
-      await this.players.restart(game, `recreate:${updateId}`);
+      // A channel it had before that belongs to the server now, and must not be taken back.
+      await this.players.restart(game, `recreate:${updateId}`, { search: false });
       const text = `**${mdName(name)}** is getting a new channel. Chosen by <@${byUserId}>.`;
       await this.cards.close(card, 'accepted', byUserId, text);
       return { result: 'started', name };

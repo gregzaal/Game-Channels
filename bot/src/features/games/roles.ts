@@ -172,6 +172,18 @@ export class RoleWork {
   }
 
   /**
+   * For a game that lost its channel while its role was being made. From here on the role is
+   * the game's, under its own name, so whatever becomes of the game becomes of the role.
+   */
+  async finishMaking(game: GuildGameRow, progress: RoleProgress): Promise<void> {
+    if (progress.mark === null) return;
+    const roleId = game.roleId ?? (await this.lost(game.guildId, progress.mark));
+    if (roleId === undefined) return;
+    if (!game.roleId) await this.ctx.deps.games.update(game.id, { roleId, roleBy: 'bot' });
+    await this.name(game, roleId, progress);
+  }
+
+  /**
    * The role that an earlier try made without knowing.
    *
    * One that only has the game's name could be a person's. Its holders would see the channel,
@@ -290,6 +302,15 @@ export async function isRoleShared(ctx: GamesContext, game: GuildGameRow): Promi
   );
 }
 
+/** Deletes the bot's role for a game that is over. One it may not delete is left alone. */
+export async function deleteRole(ctx: GamesContext, game: GuildGameRow): Promise<void> {
+  const { discord, logger } = ctx.deps;
+  if (!game.roleId || game.roleBy !== 'bot' || (await isRoleShared(ctx, game))) return;
+  const result = await discord.deleteRole(game.guildId, game.roleId, 'Its game is gone');
+  if (result.ok || result.failure.kind === 'missing') return;
+  logger.info({ guildId: game.guildId, failure: result.failure }, 'left a role behind');
+}
+
 const place = (game: GuildGameRow): string =>
   game.channelId ? `<#${game.channelId}>` : `**${mdName(game.name)}**`;
 
@@ -320,12 +341,17 @@ export class ChangeAccess implements OperationRunner {
     const { ctx, roles, cards, permissions } = this.d;
     const { games, operations } = ctx.deps;
     const game = op.guildGameId === null ? undefined : await games.get(op.guildId, op.guildGameId);
-    if (!game || (game.state !== 'active' && game.state !== 'archived')) {
-      return { kind: 'cancelled', reason: `the game is ${game?.state ?? 'gone'}` };
-    }
+    if (!game) return { kind: 'cancelled', reason: 'the game is gone' };
+    const { reason, progress, turned } = payloadSchema.parse(op.payload);
+    const over = game.state !== 'active' && game.state !== 'archived';
+    const cancelled = { kind: 'cancelled', reason: `the game is ${game.state}` } as const;
+    if (over && progress.mark === null) return cancelled;
     const hold = await permissions.hold(op.guildId);
     if (hold) return hold;
-    const { reason, progress, turned } = payloadSchema.parse(op.payload);
+    if (over) {
+      await roles.finishMaking(game, progress);
+      return cancelled;
+    }
     const up = op.step === 'promote';
     const turn = up
       ? await roles.promote(game, progress, (p) =>
@@ -346,7 +372,8 @@ export class ChangeAccess implements OperationRunner {
         return next('demote', roleProgressSchema.parse({}));
       }
       case 'gone':
-        await this.d.onGone(game);
+        await roles.finishMaking(game, progress);
+        await this.d.onGone((await games.get(game.guildId, game.id)) ?? game);
         return { kind: 'cancelled', reason: 'the channel was deleted' };
       case 'too_many':
         // It grew on the way. Back to its role, once.
