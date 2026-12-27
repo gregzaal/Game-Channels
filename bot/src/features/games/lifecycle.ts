@@ -46,6 +46,8 @@ export const WITHOUT_CHANNEL = {
   placedBy: 'bot',
   introMessageId: null,
   introHash: null,
+  // Or the next channel could be made as open as this one was.
+  hiddenFrom: null,
 } satisfies GuildGameChange;
 
 export function preArchiveOf(game: Pick<GuildGameRow, 'preArchive'>): PreArchive | null {

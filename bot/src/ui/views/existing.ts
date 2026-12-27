@@ -86,6 +86,7 @@ export const existingCopy = {
     `${channel(channelId)} stays as it is, and **${mdName(name)}** gets no other channel. /games points to it.\n-# /addgame changes that.`,
   making: (name: string) => `**${mdName(name)}** is getting a new channel.`,
   gone: (name: string) => `The channel for **${mdName(name)}** that was here is gone or in use.`,
+  settled: (name: string) => `**${mdName(name)}** has a channel now.`,
   roleGone: 'That role cannot be used any more. Use the channel without it.',
   unusable: 'That channel cannot be used. It may belong to another game.',
   reopening: (channelId: string) => `Making ${channel(channelId)} open again, as it was before.`,

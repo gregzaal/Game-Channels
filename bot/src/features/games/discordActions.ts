@@ -8,6 +8,7 @@ import {
   settableBits,
   snowflakeTime,
   type Overwrite,
+  seesChannel,
 } from '@game-channels/core';
 import {
   ChannelFlags,
@@ -144,6 +145,8 @@ export interface DiscordActions {
   botPermissions(guildId: string): bigint | null;
   /** Whether the bot may see a category and change what is in it. False when it isn't there. */
   canManage(guildId: string, channelId: string): boolean;
+  /** Whether someone with these roles sees a channel now. False when it isn't there. */
+  canSee(guildId: string, channelId: string, userId: string, roleIds: readonly string[]): boolean;
 
   // -- Channels -----------------------------------------------------------------------------
 
@@ -630,6 +633,18 @@ export class RestDiscordActions implements DiscordActions {
       PermissionsBitField.Flags.ManageChannels,
     ];
     return channel.permissionsFor(me).has(needed);
+  }
+
+  canSee(guildId: string, channelId: string, userId: string, roleIds: readonly string[]): boolean {
+    const guild = this.guild(guildId);
+    const channel = this.cachedChannel(guildId, channelId);
+    if (!guild || !channel || channel.hidden) return false;
+    if (guild.ownerId === userId) return true;
+    const permissions = [guildId, ...roleIds].reduce(
+      (all, id) => all | (guild.roles.cache.get(id)?.permissions.bitfield ?? 0n),
+      0n,
+    );
+    return seesChannel({ guildId, userId, roleIds, permissions, overwrites: channel.overwrites });
   }
 
   /**

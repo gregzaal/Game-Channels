@@ -351,6 +351,7 @@ export class Games implements GamesService, ManageService {
       chores: [
         { name: 'suggestions', when: 'always', run: (id) => suggestions.postMissing(id) },
         { name: 'moved channels', when: 'always', run: (id) => this.moved.postMissing(id) },
+        { name: 'questions about channels', when: daily, run: (id) => existing.redraw(id) },
         { name: 'channels to ask about', when: 'always', run: (id) => existing.postMissing(id) },
         { name: 'open channels', when: daily, run: (id) => existing.forgetGone(id) },
         { name: 'who asked', when: daily, run: (id) => suggestions.forgetGone(id) },
@@ -428,6 +429,9 @@ export class Games implements GamesService, ManageService {
     engine.onFinished((op) => {
       sorting.finished(op);
       void ctx.run(op.guildId, 'a full category', () => newGames.consider(op.guildId));
+      if (op.kind === 'create') {
+        void ctx.run(op.guildId, 'channels to ask about', () => existing.postMissing(op.guildId));
+      }
     });
     if (onOperation) engine.onFinished((op, ok) => onOperation(op.kind, ok));
   }

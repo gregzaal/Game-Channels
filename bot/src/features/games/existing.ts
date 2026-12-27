@@ -44,6 +44,8 @@ const payloadSchema = z
   .object({
     name: z.string().default(''),
     channelId: z.string().default(''),
+    /** How many keep access, as the card says. */
+    people: z.number().nullable().default(null),
     /** What someone answered. */
     action: z.enum(['use', 'role', 'open', 'new']).optional(),
   })
@@ -195,7 +197,10 @@ export class Existing implements OperationRunner {
       await ctx.run(guildId, 'ask about a channel', async () => {
         const now = await ctx.deps.updates.get(guildId, card.id);
         const view = now?.state === 'open' && !now.messageId && (await this.view(now, people));
-        if (view) await cards.postOnce(now, view, markOf(ids.exist.open(card.id)));
+        if (!view) return;
+        const payload = { ...(now.payload as Record<string, unknown>), people };
+        await ctx.deps.updates.savePayload(now.id, payload);
+        await cards.postOnce({ ...now, payload }, view, markOf(ids.exist.open(card.id)));
       });
     } catch (err) {
       ctx.deps.logger.warn({ err, guildId }, 'could not ask about a channel yet');
@@ -234,9 +239,37 @@ export class Existing implements OperationRunner {
     return found ? existingView({ updateId: card.id, people, ...found }) : null;
   }
 
-  /** Posts cards that have no message, one in each turn. */
+  /** Whether the game got a channel some other way since it was asked, such as /addgame. */
+  private async isSettled(card: UpdateRow): Promise<boolean> {
+    const game = await this.d.ctx.deps.games.matching(card.guildId, card.gameId!);
+    return !!game && !['dormant', 'removed', 'blocked'].includes(game.state);
+  }
+
+  /** Once a day, finds questions whose message someone deleted, so that they are asked again. */
+  async redraw(guildId: string): Promise<void> {
+    const { updates, discord } = this.d.ctx.deps;
+    for (const card of await updates.listOpen(guildId, 'existing_channel')) {
+      if (!card.channelId || !card.messageId) continue;
+      const { people } = payloadSchema.parse(card.payload);
+      const view = await this.view(card, people);
+      if (!view) continue;
+      const shown = await discord.editMessage(guildId, card.channelId, card.messageId, view);
+      if (!shown.ok && shown.failure.kind === 'missing') await updates.forgetMessage(card.id);
+    }
+  }
+
+  /** Closes questions that are settled, and posts those that have no message, one in each turn. */
   async postMissing(guildId: string): Promise<void> {
-    const open = await this.d.ctx.deps.updates.listOpen(guildId, 'existing_channel');
+    const { updates } = this.d.ctx.deps;
+    const open: UpdateRow[] = [];
+    for (const card of await updates.listOpen(guildId, 'existing_channel')) {
+      if (!(await this.isSettled(card))) {
+        open.push(card);
+        continue;
+      }
+      const { name } = payloadSchema.parse(card.payload);
+      await this.d.cards.close(card, 'expired', null, existingCopy.settled(name));
+    }
     const next = open.find((c) => !c.messageId);
     if (next) void this.d.ctx.track(this.post(next));
   }
@@ -258,7 +291,7 @@ export class Existing implements OperationRunner {
     choice: ExistingChoice,
     byUserId: string,
   ): Promise<ExistingAnswer> {
-    const { ctx, addGame } = this.d;
+    const { ctx, cards, addGame } = this.d;
     const { updates } = ctx.deps;
     const card = await updates.get(guildId, updateId);
     if (card?.kind !== 'existing_channel' || card.state !== 'open' || card.gameId === null) {
@@ -266,13 +299,17 @@ export class Existing implements OperationRunner {
     }
     const { name, channelId } = payloadSchema.parse(card.payload);
     const { gameId } = card;
+    if (await this.isSettled(card)) {
+      await cards.close(card, 'expired', null, existingCopy.settled(name));
+      return { result: 'already' };
+    }
     const settle = async (state: 'accepted' | 'dismissed', view: MessageView) => {
       await updates.savePayload(updateId, { ...(card.payload as object), action: choice });
       await updates.resolve(updateId, state, byUserId);
       return { result: 'done', view } as const;
     };
     if (choice === 'open') {
-      await this.leaveOpen(guildId, gameId, channelId);
+      if (!(await this.leaveOpen(guildId, gameId, channelId))) return { result: 'already' };
       return settle('dismissed', noteView({ text: existingCopy.leftOpen(channelId, name) }));
     }
     if (choice === 'new') {
@@ -301,11 +338,12 @@ export class Existing implements OperationRunner {
 
   // -- Channels that stay as they are ---------------------------------------------------------
 
-  /** The game gets no channel, and `/games` points to this one. */
-  async leaveOpen(guildId: string, catalogueId: number, channelId: string): Promise<void> {
+  /** The game gets no channel, and `/games` points to this one. False when it has one by now. */
+  async leaveOpen(guildId: string, catalogueId: number, channelId: string): Promise<boolean> {
     const { games, onMatchesChanged } = this.d.ctx.deps;
-    await games.leaveOpen(guildId, catalogueId, channelId);
-    onMatchesChanged(guildId);
+    const done = await games.leaveOpen(guildId, catalogueId, channelId);
+    if (done) onMatchesChanged(guildId);
+    return done;
   }
 
   /** Channels that were left open and are still there. */

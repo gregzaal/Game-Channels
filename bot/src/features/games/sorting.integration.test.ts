@@ -405,6 +405,9 @@ describe('categories', () => {
     expect(order(world, mine)).toEqual(['aa']);
     const other = genre(world, 'More games');
     await world.act((g) => g.chooseCategory(GUILD, other, '1'));
+    // The version before this one would move it out of there otherwise.
+    const [aa] = await world.repos.games.list(GUILD);
+    expect(aa).toMatchObject({ parentId: mine, placedBy: 'person' });
     await world.act((g) => g.addGame({ guildId: GUILD, catalogueId: 2, name: 'Bb' }));
     await world.advance(DAY);
     await world.daily();

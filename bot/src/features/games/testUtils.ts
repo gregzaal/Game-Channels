@@ -135,6 +135,7 @@ const SYNC = new Set([
   'specialChannels',
   'botPermissions',
   'canManage',
+  'canSee',
   'cooldownMs',
 ]);
 

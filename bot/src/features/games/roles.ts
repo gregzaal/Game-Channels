@@ -273,12 +273,11 @@ export class RoleWork {
     const page = await discord.listMembers(game.guildId, after);
     if (!page.ok) throw new DiscordRefusedError(page.failure);
     const holders = page.value.filter((m) => !m.bot && m.roles.includes(roleId));
-    const found = await memberships.addNew(
-      game.guildId,
-      game.id,
-      holders.map((m) => m.userId),
-      'found',
-    );
+    const ids = holders.map((m) => m.userId);
+    // Before the channel is the game's, the bot has given the role to nobody.
+    const found = game.channelId
+      ? await memberships.addNew(game.guildId, game.id, ids, 'found')
+      : await memberships.addFound(game.guildId, game.id, ids);
     await memberships.settle(game.id, found, 'joining');
     return page.value.at(-1)?.userId ?? PAGE_END;
   }

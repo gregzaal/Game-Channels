@@ -185,7 +185,8 @@ export class CreateChannel implements OperationRunner {
       await ctx.deps.games.update(game.id, change);
       Object.assign(game, change);
     }
-    if (payload.adoptChannelId) return next('writers', payload);
+    // Whoever has the role comes before those who wrote there, who may be the same people.
+    if (payload.adoptChannelId) return next(adoptRoleId ? 'holders' : 'writers', payload);
     if (game.source === 'auto' && !(await ctx.settings(guildId)).enabled) {
       await ctx.deps.games.remove(game.id);
       ctx.deps.onMatchesChanged(guildId);
@@ -419,6 +420,7 @@ export class CreateChannel implements OperationRunner {
       channelId: channel.id,
       channelName: channel.name,
       parentId: channel.parentId,
+      hiddenFrom: null,
       accessMode: mode,
       ...(hasRole ? {} : { roleId: null, roleBy: 'bot' as const }),
       placedBy: 'bot',
@@ -446,9 +448,10 @@ export class CreateChannel implements OperationRunner {
   /** Whoever has a role that an admin chose is in the game, one page per turn. */
   private async holders(game: GuildGameRow, payload: Payload): Promise<StepResult> {
     const progress = payload.role ?? roleProgressSchema.parse({});
-    if (!game.roleId) return next('members', payload);
+    const then = payload.adoptChannelId && !game.channelId ? 'writers' : 'members';
+    if (!game.roleId) return next(then, payload);
     const upTo = await this.d.roles.recordHolders(game, game.roleId, progress.holdersUpTo);
-    if (upTo === 'end') return next('members', { ...payload, role: undefined });
+    if (upTo === 'end') return next(then, { ...payload, role: undefined });
     return next('holders', { ...payload, role: { ...progress, holdersUpTo: upTo } });
   }
 
@@ -505,7 +508,7 @@ export class CreateChannel implements OperationRunner {
       const own = [...access.ownEntries(channel?.overwrites ?? [])];
       const people = ctx.members(guildId, own);
       const found = own.filter((id) => people.get(id)?.bot === false);
-      await memberships.addNew(guildId, game.id, found, 'found');
+      await memberships.addFound(guildId, game.id, found);
     }
     await memberships.addNew(guildId, game.id, userIds, 'self');
     if (before && pages + 1 < WRITER_PAGES) {

@@ -53,7 +53,7 @@ You choose the order in `/setup`, under **Channel order**:
 - You can drag games into categories of your own, for example by genre. They stay there and are sorted inside it, unless you switch that off for the category. Quiet channels still go to the archive, and come back to the category they were in.
 - When the category for new games is nearly full, a card says so. You can choose another one, or let the bot open the next.
 
-If your server already has a channel with the name of a game, the bot asks before it makes a second one. When you use the existing channel, only the game's players see it afterwards, with everyone who wrote there in the last 90 days. `/managegame` can make it open again.
+If your server already has a channel with the name of a game, the bot asks before it makes a second one. When you use the existing channel, only the game's players see it afterwards, with everyone who wrote there in the last 90 days and can still see it. `/managegame` can make it open again.
 
 ## What it stores
 

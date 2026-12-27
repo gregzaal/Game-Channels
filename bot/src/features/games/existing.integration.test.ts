@@ -28,6 +28,9 @@ const entries = (world: World, id: string): Overwrite[] =>
     .filter((o) => o.id !== world.discord.botId)
     .sort((a, b) => a.id.localeCompare(b.id));
 
+const posted = async (world: World): Promise<string> =>
+  (await world.repos.updates.listOpen(GUILD, 'existing_channel'))[0]!.channelId!;
+
 async function asked(world: World) {
   await world.plays(world.people(4));
   await world.games.settled();
@@ -242,6 +245,118 @@ describe('making a channel open again', () => {
     await world.act((g) => g.reopen(GUILD, game.id));
     await world.advance(30 * MINUTE);
     expect(cards().join()).toContain('did not let the bot change who can see it');
+  });
+});
+
+describe('who may see it', () => {
+  const allowed = async (world: World, catalogueId: number, id: string, extra = {}) => {
+    const input = { guildId: GUILD, catalogueId, name: 'Factorio', channelId: id, ...extra };
+    const { result } = await world.act((g) => g.addGame(input));
+    expect(result).toBe('started');
+    await world.advance(5 * MINUTE);
+  };
+
+  it('leaves out who wrote there and has been shut out since', async () => {
+    const world = await create();
+    const id = own(world);
+    const role = world.guild.createRole('Crew');
+    const [inside, gone, denied] = [world.person(30), world.person(31), world.person(32)];
+    for (const who of [inside, gone, denied]) world.guild.writes(id, who);
+    hide(world, id);
+    world.guild.putOverwrite(id, { id: role, type: 0, allow: VIEW, deny: 0n });
+    for (const who of [inside, denied]) world.guild.byHand(() => world.guild.grantRole(who, role));
+    world.guild.putOverwrite(id, { id: denied, type: 1, allow: 0n, deny: VIEW });
+    await allowed(world, 1, id);
+    expect(world.viewers('factorio')).toEqual([inside]);
+  });
+
+  it('never makes a channel open that the bot made', async () => {
+    const world = await create();
+    const id = own(world);
+    own(world, 'general');
+    await allowed(world, 1, id);
+    world.guild.byHand(() => world.guild.deleteChannel(id));
+    await world.advance(DAY);
+    await world.daily();
+    await world.act((g) => g.addGame({ guildId: GUILD, catalogueId: 1, name: 'Factorio' }));
+    await world.advance(5 * MINUTE);
+    const game = await world.game();
+    expect(game).toMatchObject({ state: 'active', hiddenFrom: null });
+    expect((await world.games.gameDetail(GUILD, game.id))?.canReopen).toBe(false);
+    expect(await world.act((g) => g.reopen(GUILD, game.id))).toBeNull();
+  });
+
+  it('leaves everyone their role, also those who wrote there', async () => {
+    const world = await create();
+    const id = own(world);
+    const role = world.guild.createRole('Crew');
+    const [writer, quiet, later] = [world.person(30), world.person(31), world.person(32)];
+    hide(world, id);
+    world.guild.putOverwrite(id, { id: role, type: 0, allow: VIEW, deny: 0n });
+    for (const who of [writer, quiet]) world.guild.byHand(() => world.guild.grantRole(who, role));
+    world.guild.writes(id, writer);
+    await allowed(world, 1, id, { roleId: role });
+    await world.join(later, (await world.game()).id);
+    await world.advance(MINUTE);
+    expect(world.viewers('factorio')).toEqual([writer, quiet, later].sort());
+    await world.act(async (g) => g.reopen(GUILD, (await world.game()).id));
+    await world.advance(5 * MINUTE);
+    expect(world.viewers('factorio')).toEqual([writer, quiet].sort());
+  });
+
+  it('leaves someone their own entry, also after /join and /leave', async () => {
+    const world = await create();
+    const id = own(world);
+    const [stays, back] = [world.person(30), world.person(31)];
+    hide(world, id);
+    for (const who of [stays, back]) {
+      world.guild.putOverwrite(id, { id: who, type: 1, allow: VIEW, deny: 0n });
+    }
+    await allowed(world, 1, id);
+    const game = await world.game();
+    await world.join(stays, game.id);
+    await world.leave(back, game.id);
+    await world.join(back, game.id);
+    await world.act((g) => g.reopen(GUILD, game.id));
+    await world.advance(5 * MINUTE);
+    expect(world.viewers('factorio')).toEqual([stays, back].sort());
+  });
+});
+
+describe('an outdated question', () => {
+  it.each(['open', 'use', 'new'] as const)('changes nothing any more (%s)', async (choice) => {
+    const world = await create();
+    const cards = await world.updatesChannel();
+    const id = own(world);
+    const card = await asked(world);
+    await world.act((g) => g.addGame({ guildId: GUILD, catalogueId: 1, name: 'Factorio' }));
+    const answer = await world.act((g) => g.answerExisting(GUILD, card.id, choice, '1'));
+    expect(answer).toEqual({ result: 'already' });
+    await world.advance(5 * MINUTE);
+    const game = await world.game();
+    expect(game.state).toBe('active');
+    expect(game.channelId).not.toBe(id);
+    expect(world.guild.canView(id, world.person(60))).toBe(true);
+    expect(await world.repos.updates.listOpen(GUILD, 'existing_channel')).toEqual([]);
+    expect(cards().join()).toContain('has a channel now');
+    expect(await world.repos.games.leaveOpen(GUILD, 1, id)).toBe(false);
+    expect((await world.game()).state).toBe('active');
+  });
+
+  it('is asked again when someone deletes the message', async () => {
+    const world = await create();
+    const cards = await world.updatesChannel();
+    own(world);
+    const card = await asked(world);
+    expect(cards()).toHaveLength(1);
+    const updates = world.guild.channel(card.channelId ?? (await posted(world)));
+    updates.messages.length = 0;
+    await world.daily();
+    await world.advance(5 * MINUTE);
+    expect(cards()).toHaveLength(1);
+    expect(cards()[0]).toContain('already exists');
+    await world.daily();
+    expect(cards()).toHaveLength(1);
   });
 });
 

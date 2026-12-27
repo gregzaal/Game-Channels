@@ -245,6 +245,33 @@ export function planOverwrites(input: OverwritePlanInput): OverwritePlan {
   };
 }
 
+/** Whether someone sees a channel, the way Discord works it out. */
+export function seesChannel(input: {
+  guildId: string;
+  userId: string;
+  roleIds: readonly string[];
+  /** What everyone's role and their own allow in the server as a whole. */
+  permissions: bigint;
+  overwrites: readonly Overwrite[];
+}): boolean {
+  const { guildId, userId, roleIds, permissions, overwrites } = input;
+  if ((permissions & PERMISSIONS.administrator) !== 0n) return true;
+  const roles = overwrites.filter(
+    (o) => o.type === OVERWRITE_ROLE && o.id !== guildId && roleIds.includes(o.id),
+  );
+  let sees = (permissions & VIEW) !== 0n;
+  const layers = [
+    overwrites.filter((o) => o.type === OVERWRITE_ROLE && o.id === guildId),
+    roles,
+    overwrites.filter((o) => o.type === OVERWRITE_MEMBER && o.id === userId),
+  ];
+  for (const layer of layers) {
+    if (layer.some((o) => (o.deny & VIEW) !== 0n)) sees = false;
+    if (layer.some((o) => (o.allow & VIEW) !== 0n)) sees = true;
+  }
+  return sees;
+}
+
 /**
  * What makes a channel as open as it was before the bot made it private. Only View changes,
  * and the bot keeps its own entry. Planning the result again plans nothing.

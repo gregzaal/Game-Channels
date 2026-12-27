@@ -1,7 +1,7 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, sql, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Database } from '../db/client.js';
-import { channelOrders, guildResources, guilds } from '../db/schema.js';
+import { channelOrders, guildResources, guilds, guildGames } from '../db/schema.js';
 
 const positions = z.record(z.number());
 const pin = z.object({
@@ -113,9 +113,18 @@ export class ChannelOrderRepository {
   ): Promise<void> {
     await this.db.transaction(async (tx) => {
       await tx.insert(guilds).values({ guildId }).onConflictDoNothing();
-      await tx
+      const old = await tx
         .delete(guildResources)
-        .where(and(eq(guildResources.guildId, guildId), eq(guildResources.kind, 'games_category')));
+        .where(and(eq(guildResources.guildId, guildId), eq(guildResources.kind, 'games_category')))
+        .returning({ id: guildResources.discordId });
+      // Their channels stay, which a version of the bot from before this could not tell.
+      const left = old.flatMap((c) => (c.id && c.id !== category?.id ? [c.id] : []));
+      if (left.length > 0) {
+        await tx
+          .update(guildGames)
+          .set({ placedBy: 'person' })
+          .where(and(eq(guildGames.guildId, guildId), inArray(guildGames.parentId, left)));
+      }
       if (!category) return;
       await tx.insert(guildResources).values({
         guildId,

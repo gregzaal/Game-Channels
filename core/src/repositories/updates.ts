@@ -151,6 +151,14 @@ export class UpdateRepository {
     await this.db.update(updates).set({ channelId, messageId }).where(eq(updates.id, id));
   }
 
+  /** Its message was deleted, so that it can be posted again. */
+  async forgetMessage(id: number): Promise<void> {
+    await this.db
+      .update(updates)
+      .set({ channelId: null, messageId: null })
+      .where(eq(updates.id, id));
+  }
+
   /** Closes a card. Returns false when someone else already had. */
   async resolve(
     id: number,

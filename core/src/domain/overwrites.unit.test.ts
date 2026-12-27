@@ -6,6 +6,7 @@ import {
   PERMISSIONS,
   planOpening,
   planOverwrites,
+  seesChannel,
   READ_ONLY,
   settableBits,
   type Overwrite,
@@ -373,5 +374,29 @@ describe('planOpening', () => {
     expect(byId(after)).toEqual(
       byId([member(BOT, BOT_ACCESS), role('r1', SEND | VIEW), member('u', 0n, SEND)]),
     );
+  });
+});
+
+describe('seesChannel', () => {
+  const sees = (overwrites: Overwrite[], roleIds: string[] = [], permissions = VIEW) =>
+    seesChannel({ guildId: GUILD, userId: 'u', roleIds, permissions, overwrites });
+  const closed = role(GUILD, 0n, VIEW);
+  it.each([
+    ['an open one', sees([]), true],
+    ['one in a server where nobody sees channels', sees([], [], 0n), false],
+    ['a private one', sees([closed]), false],
+    ['one that a role opens', sees([closed, role('r')], ['r']), true],
+    ['one that a role of others opens', sees([closed, role('r')], ['x']), false],
+    [
+      'one that one role opens and one closes',
+      sees([role('a'), role('b', 0n, VIEW)], ['a', 'b']),
+      true,
+    ],
+    ['one that is closed for a role', sees([role('b', 0n, VIEW)], ['b']), false],
+    ['one with an entry', sees([closed, member('u')]), true],
+    ['one with a denying entry', sees([role('r'), member('u', 0n, VIEW)], ['r']), false],
+    ['a private one, as an admin', sees([closed], [], PERMISSIONS.administrator), true],
+  ])('%s', (_, result, expected) => {
+    expect(result).toBe(expected);
   });
 });

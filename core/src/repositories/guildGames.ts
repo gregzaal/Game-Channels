@@ -374,11 +374,13 @@ export class GuildGameRepository {
 
   /**
    * A game gets no channel of the bot's, because it has this one, which the bot leaves alone.
-   * One it had and lost is forgotten.
+   * One it had and lost is forgotten. Changes nothing and returns false when it has one now.
    */
-  async leaveOpen(guildId: string, catalogueId: number, channelId: string): Promise<void> {
-    await this.db.transaction(async (tx) => {
+  async leaveOpen(guildId: string, catalogueId: number, channelId: string): Promise<boolean> {
+    return this.db.transaction(async (tx) => {
       const old = await this.matching(guildId, catalogueId, tx);
+      if (old && !['dormant', 'removed', 'blocked'].includes(old.state)) return false;
+      if (old?.channelId || old?.threadId) return false;
       if (old) await this.leadTo(tx, old.id, channelId);
       const values = {
         guildGameId: null,
@@ -392,6 +394,7 @@ export class GuildGameRepository {
           target: [guildGameMatches.guildId, guildGameMatches.gameId],
           set: values,
         });
+      return true;
     });
   }
 

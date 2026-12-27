@@ -147,6 +147,10 @@ export class FakeDiscord implements DiscordActions {
     );
   }
 
+  canSee(_: string, channelId: string, userId: string): boolean {
+    return this.available && this.guild.canView(channelId, userId);
+  }
+
   specialChannels(): SpecialChannels | null {
     return this.available ? this.special : null;
   }

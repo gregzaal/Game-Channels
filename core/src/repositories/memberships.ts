@@ -109,7 +109,11 @@ export class MembershipRepository {
     return new Map(rows.map((r) => [r.id, r.count]));
   }
 
-  /** Records intent, or a fact found in Discord. Overwrites whatever was there. */
+  /**
+   * Records intent, or a fact found in Discord. Overwrites whatever was there, except that
+   * someone who had access to a channel before it was the game's stays `found`. Making the
+   * channel open again goes by that.
+   */
   async set(
     guildId: string,
     guildGameId: number,
@@ -133,7 +137,20 @@ export class MembershipRepository {
       )
       .onConflictDoUpdate({
         target: [memberships.guildId, memberships.userId, memberships.guildGameId],
-        set: { state, changedAt: now, ...(source ? { source } : {}) },
+        set: {
+          state,
+          changedAt: now,
+          ...(source === 'self'
+            ? {
+                source: sql`CASE WHEN ${memberships.source} = 'found' AND EXISTS (
+                  SELECT 1 FROM guild_games g
+                   WHERE g.id = ${memberships.guildGameId} AND g.hidden_from ? 'everyone')
+                  THEN 'found' ELSE 'self' END`,
+              }
+            : source
+              ? { source }
+              : {}),
+        },
       });
   }
 
@@ -159,6 +176,28 @@ export class MembershipRepository {
       .onConflictDoNothing()
       .returning({ userId: memberships.userId });
     return rows.map((r) => r.userId);
+  }
+
+  /** Records who has access before the game does anything. Someone who left stays out. */
+  async addFound(
+    guildId: string,
+    guildGameId: number,
+    userIds: readonly string[],
+  ): Promise<string[]> {
+    const added = await this.addNew(guildId, guildGameId, userIds, 'found');
+    if (userIds.length > 0) {
+      await this.db
+        .update(memberships)
+        .set({ source: 'found' })
+        .where(
+          and(
+            eq(memberships.guildGameId, guildGameId),
+            inArray(memberships.userId, [...userIds]),
+            inArray(memberships.state, IN),
+          ),
+        );
+    }
+    return added;
   }
 
   /** Marks a change as made in Discord, for the rows still waiting for it. */
