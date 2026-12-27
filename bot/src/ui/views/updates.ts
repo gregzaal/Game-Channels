@@ -178,8 +178,8 @@ export function noteView(input: NoteInput): MessageView {
 }
 
 export const noteCopy = {
-  split: (channelId: string, players: number, categories: string[]) =>
-    `${channel(channelId)} created. ${players} people played it this week.\n-# Discord allows 50 channels in a category, so **Games** was split into ${categories.map((c) => `**${mdName(c)}**`).join(' and ')}.`,
+  newCategory: (channelId: string, players: number, category: string) =>
+    `${channel(channelId)} created. ${players} people played it this week.\n-# Discord allows 50 channels in a category, so it went into a new one, **${mdName(category)}**.`,
   gotRole: (channelId: string, players: number) =>
     `${channel(channelId)} has ${players} players, so it now has its own role. Everyone kept their access.\n-# Smaller games add people to the channel directly, which leaves the 250 roles Discord allows for you.`,
   openedThread: (threadId: string, people: number, directoryId: string, channels: number) =>

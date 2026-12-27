@@ -87,17 +87,33 @@ describe('games', () => {
       expect(JSON.stringify(intro)).toContain('Only Factorio here');
     });
 
-    it('keeps channels in order of their names', async () => {
+    it('puts new channels last, and never changes the order of the others', async () => {
       world = await World.create(db);
-      for (const game of [1, 2, 3]) {
+      const order = () =>
+        world
+          .texts()
+          .sort((a, b) => a.position - b.position)
+          .map((c) => c.name);
+      const make = async (game: number) => {
         await world.plays(world.people(4), game);
         await world.games.settled();
-      }
-      const order = world
-        .texts()
-        .sort((a, b) => a.position - b.position)
-        .map((c) => c.name);
-      expect(order).toEqual(['celeste', 'factorio', 'rust']);
+      };
+      await make(1);
+      await make(2);
+      const names = order();
+      // As someone dragged them.
+      const [first, second] = names.map((n) => world.channel(n));
+      world.guild.byHand(() =>
+        world.guild.setPositions([
+          { id: first!.id, position: 90 },
+          { id: second!.id, position: 80 },
+        ]),
+      );
+      await make(3);
+      const added = order().find((n) => !names.includes(n))!;
+      expect(order()).toEqual([names[1], names[0], added]);
+      expect(first!.position).toBe(90);
+      expect(second!.position).toBe(80);
     });
 
     it('starts with a role when a game has many players', async () => {
@@ -263,7 +279,7 @@ describe('games', () => {
       await world.games.settled();
       expect(world.texts()).toHaveLength(4);
       expect(cards()).toHaveLength(1);
-      // Alphabetical, so no channel had to be moved.
+      // Each was made after the one before it, so no channel had to be moved.
       expect(world.discord.calls('setPositions')).toEqual([]);
     });
 

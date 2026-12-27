@@ -37,7 +37,7 @@ export const planSchema = z.object({
 const payloadSchema = z.object({
   /** Nobody asked for it, so it counts towards the day's limit. */
   auto: z.boolean().optional(),
-  /** Saved before the first step runs, so a resumed split is the same split. */
+  /** Saved before the first step runs, so a resumed operation does the same. */
   plan: planSchema.optional(),
   /** Steps of the plan that are done. */
   at: z.number().default(0),
@@ -152,7 +152,7 @@ export class CreateChannel implements OperationRunner {
     if (reason !== NO_SPACE) {
       const text =
         reason === ON_HOLD
-          ? `The category for **${mdName(game.name)}** is full, and it cannot be split at the moment. The game's channel has to wait until it can.`
+          ? `The category for **${mdName(game.name)}** is full, and there cannot be another one at the moment. The game's channel has to wait until there can.`
           : `The channel for **${mdName(game.name)}** could not be made. ${
               reason.includes('forbidden')
                 ? "Discord did not allow it. Check that the bot's role can manage channels and permissions, also in the category for games."
@@ -189,7 +189,7 @@ export class CreateChannel implements OperationRunner {
     }
 
     const layout = await placement.read(guildId);
-    const plan = await placement.plan(game, layout);
+    const plan = await placement.plan(layout);
     const { limits } = await ctx.policy();
     const channels = layout.channels.length;
     const home = decideHome({
@@ -222,7 +222,7 @@ export class CreateChannel implements OperationRunner {
     if (game.channelId) return next('members', payload);
     if (!game.threadId) return { kind: 'cancelled', reason: 'it has no thread' };
     const layout = await placement.read(game.guildId);
-    const plan = await placement.plan(game, layout);
+    const plan = await placement.plan(layout);
     const { limits } = await ctx.policy();
     if (layout.channels.length + 1 + plan.newCategories > limits.threadsFrom || plan.onHold) {
       return { kind: 'cancelled', reason: 'no room for a channel' };
@@ -632,20 +632,20 @@ export class CreateChannel implements OperationRunner {
       return { kind: 'done' };
     }
     if (!payload.plan || game.placedBy === 'person') return { kind: 'done' };
-    const { ordinal, steps } = payload.plan;
-    const result = await placement.sort(guildId, [ordinal]);
-    if (!result.ok) {
-      ctx.deps.logger.warn({ guildId, failure: result.failure }, 'could not sort the channels');
-    }
     if (!channelId) return { kind: 'done' };
+    const { ordinal, steps } = payload.plan;
+    const result = await placement.placeLast(guildId, channelId);
+    if (!result.ok) {
+      ctx.deps.logger.warn({ guildId, failure: result.failure }, 'could not put a channel last');
+    }
     if (op.kind === 'thread_to_channel') {
       const members = (await ctx.deps.memberships.counts(guildId)).get(game.id) ?? 0;
       const text = noteCopy.movedToChannel(channelId, members);
       await cards.note(guildId, noteView({ text, manageGameId: game.id }));
-    } else if (steps.some((s) => s.kind === 'move_channel')) {
+    } else if (steps.some((s) => s.kind === 'sort')) {
       const week = (await ctx.deps.games.weeklyPlayers(guildId, ctx.now())).get(game.id) ?? 0;
-      const names = await placement.names(guildId);
-      await cards.note(guildId, noteView({ text: noteCopy.split(channelId, week, names) }));
+      const name = await placement.nameOf(guildId, ordinal);
+      await cards.note(guildId, noteView({ text: noteCopy.newCategory(channelId, week, name) }));
     }
     return { kind: 'done' };
   }
@@ -681,8 +681,8 @@ const regatherSchema = z.object({
 });
 
 /**
- * Puts channels back in the category their name belongs in, one after the other: after a
- * person deleted a category, or a split that stopped halfway. Then deletes empty categories.
+ * Puts channels back in a category, one after the other, after a person deleted theirs. Then
+ * deletes empty categories.
  */
 export class RegatherChannels implements OperationRunner {
   constructor(
@@ -723,10 +723,7 @@ export class RegatherChannels implements OperationRunner {
       ),
     );
     if (lost) {
-      const { ordinal, steps, onHold, noRoom } = await placement.plan(
-        { id: lost.guildGameId, sortKey: lost.sortKey },
-        layout,
-      );
+      const { ordinal, steps, onHold, noRoom } = await placement.plan(layout);
       const placed = [...payload.placed, lost.guildGameId];
       // It stays where it is, and the next daily pass looks again.
       if (onHold || noRoom) {
@@ -740,7 +737,6 @@ export class RegatherChannels implements OperationRunner {
           steps: [
             ...steps,
             { kind: 'move_channel', guildGameId: lost.guildGameId, toOrdinal: ordinal },
-            { kind: 'sort', ordinals: [ordinal] },
           ] satisfies CategoryStep[],
           at: 0,
           tried: false,

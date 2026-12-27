@@ -160,7 +160,7 @@ describe('managing a game', () => {
       await settled();
     });
 
-    it('splits a full archive', async () => {
+    it('opens another category when the archive is full', async () => {
       world = await World.create(db, { games: ['Ark', 'Braid', 'Celeste', 'Dota'] });
       world.flags = { [RUNTIME_FLAGS.CATEGORY_SIZE]: 2 };
       for (let i = 1; i <= 4; i++) await world.plays(world.people(4), i);

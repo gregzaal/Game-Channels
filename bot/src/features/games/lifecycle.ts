@@ -200,7 +200,7 @@ abstract class Mover implements OperationRunner {
     if (!room.plan) {
       if (game.placedBy === 'person') return { stay: true };
       const layout = await placement.read(game.guildId);
-      const { ordinal, steps, onHold, noRoom } = await placement.plan(game, layout);
+      const { ordinal, steps, onHold, noRoom } = await placement.plan(layout);
       if (onHold || noRoom) return { stay: true };
       return { plan: { ordinal, steps }, at: 0, tried: false };
     }
@@ -462,9 +462,9 @@ export class ArchiveChannel extends Mover {
     const { guildId } = game;
     await cards.solved(guildId, subjects.full(game.id));
     if (payload.plan && !payload.stay) {
-      const sorted = await archives.sort(guildId, [payload.plan.ordinal]);
-      if (!sorted.ok) {
-        ctx.deps.logger.warn({ guildId, failure: sorted.failure }, 'could not sort the archive');
+      const placed = await archives.placeLast(guildId, game.channelId!);
+      if (!placed.ok) {
+        ctx.deps.logger.warn({ guildId, failure: placed.failure }, 'could not put a channel last');
       }
     }
     await placement.tidy(guildId);
@@ -637,8 +637,8 @@ export class RestoreChannel extends Mover {
     const { memberships, logger } = ctx.deps;
     const { guildId } = game;
     if (payload.plan && !payload.stay) {
-      const sorted = await placement.sort(guildId, [payload.plan.ordinal]);
-      if (!sorted.ok) logger.warn({ guildId, failure: sorted.failure }, 'could not sort channels');
+      const placed = await placement.placeLast(guildId, game.channelId!);
+      if (!placed.ok) logger.warn({ guildId, failure: placed.failure }, 'could not put it last');
     }
     await archives.tidy(guildId);
     await cards.solved(guildId, subjects.game(game.id));

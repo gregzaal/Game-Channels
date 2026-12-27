@@ -420,17 +420,13 @@ describe('what becomes of a server', () => {
     expect(plan(file({}, over), now()).found.gone).toEqual(['updates']);
   });
 
-  it.each([
-    ['in alphabetical order', ['Celeste', 'Rust'], true],
-    ['not in alphabetical order', ['Rust', 'Celeste'], false],
-  ])('says that the channels are %s', (words, [first, second], isSorted) => {
+  it('says how full the category is, and that its order stays', () => {
     const { found, report } = plan(
-      file({ ...entry(1, first!), ...entry(2, second!), ...entry(3, 'Aaa') }),
-      // The third is somewhere else, where the bot sorts nothing.
+      file({ ...entry(1, 'Rust'), ...entry(2, 'Celeste'), ...entry(3, 'Aaa') }),
       now({ channels: [channel(1), channel(2), channel(3, { parentId: null })] }),
     );
-    expect(found.category).toMatchObject({ channels: 2, isSorted });
-    expect(report).toContain(`The channels in it are ${words} now`);
+    expect(found.category).toMatchObject({ channels: 2 });
+    expect(report).toContain('New channels go at the bottom of it. The order of the others never');
   });
 
   it('takes over the channel with the list of games', () => {

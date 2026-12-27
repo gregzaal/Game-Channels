@@ -100,7 +100,7 @@ describe('stopping anywhere while many channels are made or moved', () => {
   );
 
   it(
-    'while a full category splits',
+    'while a full category gets another beside it',
     async () => {
       const calls = await everywhere(
         fullCategory,
@@ -118,19 +118,19 @@ describe('stopping anywhere while many channels are made or moved', () => {
             games.every((g) => g.placedBy === 'bot'),
             at,
           ).toBe(true);
-          // Names in the first category come before those in the second.
-          const [low, high] = world.categories().map((c) =>
+          // Only the new one is in the other category. Nothing that was there has moved.
+          const [full, other] = world.categories().map((c) =>
             world.guild
               .childrenOf(c.id)
-              .map((x) => x.name)
-              .sort(),
+              .sort((a, b) => a.position - b.position)
+              .map((x) => x.name),
           );
-          expect([...low!, ...high!], at).toEqual([...low!, ...high!].sort());
-          expect(high!.length, at).toBeGreaterThan(0);
+          expect(full, at).toEqual(['ab', 'dota', 'go', 'kart', 'pong', 'zork']);
+          expect(other, at).toEqual(['myst']);
         },
         AFTER,
       );
-      expect(calls).toBeGreaterThan(40);
+      expect(calls).toBeGreaterThan(5);
     },
     LONG,
   );

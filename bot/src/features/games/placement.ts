@@ -1,6 +1,7 @@
 import {
   ARCHIVE_CATEGORY_NAME,
   GAMES_CATEGORY_NAME,
+  lastPosition,
   nextMisplaced,
   orderCategories,
   OVERWRITE_MEMBER,
@@ -10,11 +11,11 @@ import {
   planPositions,
   type CategoryState,
   type CategoryStep,
-  type GuildGameRow,
   type GuildResourceRow,
   type Overwrite,
   type PlacedGame,
   type PlacementPlan,
+  type PositionedChannel,
 } from '@game-channels/core';
 import type { GamesContext } from './context.js';
 import { findLost, type ChannelInfo, type Result } from './discordActions.js';
@@ -25,7 +26,7 @@ const AREAS = {
   archive_category: { name: ARCHIVE_CATEGORY_NAME, states: ['archived'] },
 } as const;
 export type CategoryKind = keyof typeof AREAS;
-const SPLIT = 'A category holds 50 channels at most';
+const FULL = 'A category holds 50 channels at most';
 
 /** Discord hasn't sent the server, so nothing about it can be concluded. */
 export class ServerUnavailableError extends Error {
@@ -49,7 +50,7 @@ const unlessGone = (result: Result<unknown>): Result =>
   result.ok || result.failure.kind === 'missing' ? DONE : result;
 
 export interface PlacedPlan extends PlacementPlan {
-  /** The category is full, and nothing may be split now. */
+  /** The categories are full, and no other may be made now. */
   onHold: boolean;
   /** It needs another category, and the server is too full for one. */
   noRoom: boolean;
@@ -57,7 +58,7 @@ export interface PlacedPlan extends PlacementPlan {
 
 /**
  * The bot's categories for games, or those for archives: which one a channel goes in, and
- * carrying out the plan when one has to split.
+ * making another when they are full.
  */
 export class Placement {
   private readonly baseName: string;
@@ -108,7 +109,6 @@ export class Placement {
       resources: kept,
       categories: kept.map((r) => ({
         ordinal: r.ordinal,
-        rangeStart: r.rangeStart,
         managed: r.managed,
         channels: channels.filter((c) => c.parentId === r.discordId).length,
       })),
@@ -117,7 +117,6 @@ export class Placement {
         if (parentId === undefined) return [];
         return {
           guildGameId: g.id,
-          sortKey: g.sortKey,
           ordinal: (parentId === null ? undefined : ordinals.get(parentId)) ?? null,
           placedBy: g.placedBy,
         };
@@ -125,15 +124,12 @@ export class Placement {
     };
   }
 
-  /** Where a game's channel should go, and what has to happen first. */
-  async plan(game: Pick<GuildGameRow, 'id' | 'sortKey'>, layout: Layout): Promise<PlacedPlan> {
+  /** Where a channel should go, and what has to happen first. */
+  async plan({ categories, channels }: Layout): Promise<PlacedPlan> {
     const { hold, limits } = await this.ctx.policy();
-    const { categories, games, channels } = layout;
     const plan = planPlacement({
       baseName: this.baseName,
       categories,
-      games: games.filter((g) => g.guildGameId !== game.id),
-      sortKey: game.sortKey,
       capacity: limits.categorySize,
     });
     return {
@@ -143,8 +139,8 @@ export class Placement {
     };
   }
 
-  planEmpty({ categories, games }: Layout): CategoryStep[] {
-    return planEmptyCategories({ baseName: this.baseName, categories, games });
+  planEmpty({ categories }: Layout): CategoryStep[] {
+    return planEmptyCategories(categories);
   }
 
   /** Deletes categories of the bot's that hold nothing any more. Failing is harmless. */
@@ -159,7 +155,7 @@ export class Placement {
     }
   }
 
-  /** Whether a channel the bot placed isn't in the category its name belongs in. */
+  /** Whether a channel the bot placed is in none of its categories. */
   async isUntidy(guildId: string): Promise<boolean> {
     const { categories, games } = await this.read(guildId);
     return nextMisplaced(categories, games) !== null;
@@ -170,10 +166,10 @@ export class Placement {
     return rows.find((r) => r.ordinal === ordinal)?.discordId;
   }
 
-  /** In the order they appear, as the bot named them. */
-  async names(guildId: string): Promise<string[]> {
+  /** As the bot named it. */
+  async nameOf(guildId: string, ordinal: number): Promise<string> {
     const rows = await this.ctx.deps.resources.list(guildId, this.kind);
-    return orderCategories(rows).map((r) => r.name ?? this.baseName);
+    return rows.find((r) => r.ordinal === ordinal)?.name ?? this.baseName;
   }
 
   /**
@@ -189,16 +185,6 @@ export class Placement {
         return this.create(guildId, step, since, again);
       case 'move_channel':
         return this.move(guildId, step.guildGameId, step.toOrdinal);
-      case 'rename_category': {
-        const { ordinal, name } = step;
-        const id = await this.categoryId(guildId, ordinal);
-        if (!id) return DONE;
-        await resources.update(guildId, this.kind, ordinal, { name });
-        return unlessGone(await discord.editChannel(guildId, id, { name }, SPLIT));
-      }
-      case 'set_range':
-        await resources.update(guildId, this.kind, step.ordinal, { rangeStart: step.rangeStart });
-        return DONE;
       case 'delete_category': {
         const id = await this.categoryId(guildId, step.ordinal);
         if (!id) return DONE;
@@ -211,7 +197,10 @@ export class Placement {
         return result;
       }
       case 'sort':
-        return this.sort(guildId, step.ordinals);
+        return this.sort(guildId);
+      default:
+        // From a plan that an older version saved.
+        return DONE;
     }
   }
 
@@ -222,7 +211,7 @@ export class Placement {
     again: boolean,
   ): Promise<Result> {
     const { discord, resources } = this.ctx.deps;
-    const { ordinal, name, rangeStart } = step;
+    const { ordinal, name } = step;
     const known = await resources.list(guildId, this.kind);
     if (known.some((r) => r.ordinal === ordinal)) return DONE;
     let id: string | undefined;
@@ -246,7 +235,7 @@ export class Placement {
       if (!made.ok) return made;
       id = made.value.id;
     }
-    await resources.put({ guildId, kind: this.kind, ordinal, discordId: id, name, rangeStart });
+    await resources.put({ guildId, kind: this.kind, ordinal, discordId: id, name });
     return DONE;
   }
 
@@ -267,35 +256,41 @@ export class Placement {
     const channel = discord.cachedChannel(guildId, game.channelId);
     // Saved first, so that stopping in between never looks like a person's move.
     await games.update(gameId, { parentId });
-    if (channel?.parentId === parentId) return DONE;
-    const result = await discord.editChannel(guildId, game.channelId, { parentId }, SPLIT);
-    if (result.ok || result.failure.kind === 'missing') return DONE;
+    if (channel?.parentId === parentId) return this.placeLast(guildId, game.channelId);
+    const result = await discord.editChannel(guildId, game.channelId, { parentId }, FULL);
+    if (result.ok) return this.placeLast(guildId, game.channelId);
+    if (result.failure.kind === 'missing') return DONE;
     await games.update(gameId, { parentId: channel?.parentId ?? null });
     // Someone filled it meanwhile. The channel stays where it is and is placed again later.
     return result.failure.kind === 'limit' ? DONE : result;
   }
 
-  /**
-   * Puts categories in order, and the channels the bot placed in them. On hold everything
-   * stays where it is, and the next time after it catches up.
-   */
-  async sort(guildId: string, ordinals: readonly number[]): Promise<Result> {
+  /** Puts the bot's categories one after the other. On hold everything stays where it is. */
+  private async sort(guildId: string): Promise<Result> {
     if ((await this.ctx.policy()).hold) return DONE;
-    const { discord, resources, games } = this.ctx.deps;
-    const channels = discord.cachedChannels(guildId);
-    if (!channels) throw new ServerUnavailableError();
-    const wanted = orderCategories(await resources.list(guildId, this.kind)).filter((r) =>
-      ordinals.includes(r.ordinal),
-    );
+    const { discord, resources } = this.ctx.deps;
+    const rows = orderCategories(await resources.list(guildId, this.kind));
     const positions = planPositions(
-      channels.map((c) => ({ ...c, isCategory: c.kind === 'category' })),
-      wanted.map((r) => r.discordId),
-      (await games.list(guildId)).flatMap((g) =>
-        g.channelId && g.placedBy === 'bot' ? [{ channelId: g.channelId, sortKey: g.sortKey }] : [],
-      ),
+      this.positioned(guildId),
+      rows.map((r) => r.discordId),
     );
     if (positions.length === 0) return DONE;
-    // A channel that is gone by now is no reason to stop.
-    return unlessGone(await discord.setPositions(guildId, positions, 'In alphabetical order'));
+    // One that is gone by now is no reason to stop.
+    return unlessGone(await discord.setPositions(guildId, positions, FULL));
+  }
+
+  /** Puts a channel last in its category, and moves no other. Doing it twice changes nothing. */
+  async placeLast(guildId: string, channelId: string): Promise<Result> {
+    const position = lastPosition(this.positioned(guildId), channelId);
+    if (position === null) return DONE;
+    const { discord } = this.ctx.deps;
+    const reason = 'New channels go last';
+    return unlessGone(await discord.setPositions(guildId, [{ id: channelId, position }], reason));
+  }
+
+  private positioned(guildId: string): PositionedChannel[] {
+    const channels = this.ctx.deps.discord.cachedChannels(guildId);
+    if (!channels) throw new ServerUnavailableError();
+    return channels.map((c) => ({ ...c, isCategory: c.kind === 'category' }));
   }
 }

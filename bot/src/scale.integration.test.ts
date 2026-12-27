@@ -2,7 +2,6 @@ import v8 from 'node:v8';
 import vm from 'node:vm';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import {
-  categoryName,
   channelSlug,
   compareSortKeys,
   DEFAULT_FLEET,
@@ -224,8 +223,19 @@ describe.skipIf(!process.env['SCALE'])('one very large server', () => {
 
     // What this test made up is what the bot would have made, or it would repair it.
     const joinOne = 'PUT /channels/:id/permissions/:id';
+    // Nobody noted where the introductions are, so it looks for each of them, once.
+    const look = 'GET /channels/:id/messages';
+    const looked = t.requests.filter((r) => /^GET \/channels\/\d+\/messages/.test(r));
+    expect(looked).toHaveLength(new Set(looked).size);
+    // The games, and the channel to pick games in.
+    expect(looked.length).toBeLessThanOrEqual(GAMES + 1);
     for (const { routes, joins } of [phases[0]!, phases[4]!]) {
-      const { [joinOne]: added = 0, 'PUT /applications/:id/commands': _, ...repairs } = routes;
+      const {
+        [joinOne]: added = 0,
+        [look]: _looked,
+        'PUT /applications/:id/commands': _commands,
+        ...repairs
+      } = routes;
       expect(repairs).toEqual({});
       expect(added).toBeLessThanOrEqual(joins);
     }
@@ -381,14 +391,10 @@ describe.skipIf(!process.env['SCALE'])('one very large server', () => {
     const perCategory = 48;
     const categories = Array.from({ length: GAMES / perCategory }, (_, ordinal) => ({
       ordinal,
-      rangeStart: ordinal === 0 ? null : sorted[ordinal * perCategory]!.key,
-      managed: true,
-      channels: perCategory,
+      name: ordinal === 0 ? 'Games' : `Games ${ordinal + 1}`,
     }));
-    const keys = sorted.map((g) => g.key);
     const parents: string[] = [];
-    for (const { ordinal, rangeStart } of categories) {
-      const name = categoryName('Games', categories, ordinal, keys);
+    for (const { ordinal, name } of categories) {
       const { id } = guild.createChannel({
         kind: 'category',
         name,
@@ -401,7 +407,6 @@ describe.skipIf(!process.env['SCALE'])('one very large server', () => {
         ordinal,
         discordId: id,
         name,
-        rangeStart,
       });
     }
 

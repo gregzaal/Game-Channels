@@ -301,7 +301,7 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
   if (space.archived) lines.push(`- **Archived games** ${space.archived} of 50`);
   if (space.threads) lines.push(`- **Private threads** ${space.threads}`);
   lines.push(
-    '-# A category is split before it fills, only games with 90 players get a role, and new games open as private threads once 480 channels are in use.',
+    '-# New channels go into another category once one is full, only games with 90 players get a role, and new games open as private threads once 480 channels are in use.',
   );
   const spaceText = lines.join('\n');
   const settings = settingsLines(input.settings);

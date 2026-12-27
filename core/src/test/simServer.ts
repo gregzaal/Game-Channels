@@ -54,7 +54,6 @@ interface SimCategory {
   kind: CategoryKind;
   ordinal: number;
   discordId: string;
-  rangeStart: string | null;
   managed: boolean;
 }
 
@@ -95,7 +94,7 @@ export class SimServer {
       members: new Set(),
       saved: null,
     };
-    const placement = this.place('games', game);
+    const placement = this.place('games');
     const home = decideHome({
       channels: this.guild.channels.size,
       needed: 1 + placement.newCategories,
@@ -159,7 +158,7 @@ export class SimServer {
       );
       if (!next) return;
       const game = this.games.get(next.guildGameId)!;
-      this.openChannel(game, [...game.members], this.place('games', game));
+      this.openChannel(game, [...game.members], this.place('games'));
       this.guild.threads.get(game.threadId!)!.archived = true;
     }
   }
@@ -182,7 +181,7 @@ export class SimServer {
           this.guild.overwritesOf(game.channelId!),
           step.change,
         );
-        const placement = this.place('archive', game);
+        const placement = this.place('archive');
         if (step.move) this.runCategorySteps('archive', placement.steps);
         const parentId = step.move ? this.categoryId('archive', placement.ordinal) : undefined;
         this.closeOrOpen(game, writes, parentId);
@@ -200,7 +199,7 @@ export class SimServer {
       roleId: game.roleId,
     });
     const { writes } = this.overwritePlan(this.guild.overwritesOf(game.channelId!), change);
-    const placement = this.place('games', game);
+    const placement = this.place('games');
     this.runCategorySteps('games', placement.steps);
     this.closeOrOpen(game, writes, this.categoryId('games', placement.ordinal));
     game.state = 'active';
@@ -432,7 +431,6 @@ export class SimServer {
       .filter((c) => c.kind === kind)
       .map((c) => ({
         ordinal: c.ordinal,
-        rangeStart: c.rangeStart,
         managed: c.managed,
         channels: this.guild.childrenOf(c.discordId).length,
       }));
@@ -447,7 +445,6 @@ export class SimServer {
         ? [
             {
               guildGameId: g.id,
-              sortKey: g.sortKey,
               ordinal: category.ordinal,
               placedBy: g.placedBy,
             },
@@ -456,12 +453,10 @@ export class SimServer {
     });
   }
 
-  private place(kind: CategoryKind, game: SimGame) {
+  private place(kind: CategoryKind) {
     return planPlacement({
       baseName: kind === 'games' ? GAMES_CATEGORY_NAME : ARCHIVE_CATEGORY_NAME,
       categories: this.categoryStates(kind),
-      games: this.placedGames(kind).filter((g) => g.guildGameId !== game.id),
-      sortKey: game.sortKey,
     });
   }
 
@@ -477,14 +472,7 @@ export class SimServer {
 
   private tidyCategories(): void {
     for (const kind of ['games', 'archive'] as const) {
-      this.runCategorySteps(
-        kind,
-        planEmptyCategories({
-          baseName: kind === 'games' ? GAMES_CATEGORY_NAME : ARCHIVE_CATEGORY_NAME,
-          categories: this.categoryStates(kind),
-          games: this.placedGames(kind),
-        }),
-      );
+      this.runCategorySteps(kind, planEmptyCategories(this.categoryStates(kind)));
     }
   }
 
@@ -497,7 +485,6 @@ export class SimServer {
             kind,
             ordinal: step.ordinal,
             discordId: id,
-            rangeStart: step.rangeStart,
             managed: true,
           });
           break;
@@ -506,12 +493,6 @@ export class SimServer {
           this.guild.editChannel(this.games.get(step.guildGameId)!.channelId!, {
             parentId: this.categoryId(kind, step.toOrdinal),
           });
-          break;
-        case 'rename_category':
-          this.guild.editChannel(this.categoryId(kind, step.ordinal), { name: step.name });
-          break;
-        case 'set_range':
-          this.category(kind, step.ordinal).rangeStart = step.rangeStart;
           break;
         case 'delete_category': {
           const category = this.category(kind, step.ordinal);

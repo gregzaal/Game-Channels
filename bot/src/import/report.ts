@@ -195,10 +195,8 @@ export function serverReport(
       ),
       ...(category
         ? [
-            `${category.name} holds ${category.channels} of ${DISCORD_LIMITS.channelsPerCategory} channels${category.channels >= DISCORD_LIMITS.channelsPerCategory ? `. It is full${hold ? '. New games wait until the hold is over, and the first one splits it' : ', and the first new game splits it'}` : ''}`,
-            category.isSorted
-              ? 'The channels in it are in alphabetical order now'
-              : `The channels in it are not in alphabetical order now. The bot sorts them by name when a channel is added${hold ? ' after the hold' : ''}`,
+            `${category.name} holds ${category.channels} of ${DISCORD_LIMITS.channelsPerCategory} channels${category.channels >= DISCORD_LIMITS.channelsPerCategory ? `. It is full${hold ? '. New games wait until the hold is over, and then go into another one' : ', so new games go into another one'}` : ''}`,
+            'New channels go at the bottom of it. The order of the others never changes',
           ]
         : ['New games go into a new category']),
       ...listed(

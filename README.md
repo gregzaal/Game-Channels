@@ -10,7 +10,7 @@ Game Channels is a Discord bot that gives each game its own text channel, visibl
 - Adds people to a game's channel when it sees them playing. Anyone can leave, and stays out until they rejoin.
 - Keeps a `#pick-your-games` channel where members can join games themselves.
 - Lets you see what would be created before you switch it on.
-- Handles Discord's limits for you. It splits full categories alphabetically, archives quiet channels, and uses private threads once a server is nearly out of channels.
+- Handles Discord's limits for you. It opens another category when one is full, archives quiet channels, and uses private threads once a server is nearly out of channels.
 - Never deletes people's messages unless an admin asks it to.
 
 It only sees games that Discord shows as someone's activity. Members who hide their activity can use `/join`.

@@ -168,13 +168,9 @@ export const guildResources = pgTable(
     discordId: text('discord_id').notNull(),
     /** Categories only: the name the bot gave it. Another one in Discord is a person's rename. */
     name: text('name'),
-    /**
-     * Categories only: the first sort key it holds, or null for the one that starts at
-     * the beginning. A category ends where the next one starts. When two start at the
-     * same place, the higher ordinal takes new channels (`domain/categories.ts`).
-     */
+    /** Not used any more. Categories used to divide the alphabet between them. */
     rangeStart: text('range_start'),
-    /** False once a person renames it: the bot then never renames or splits it. */
+    /** False once a person renames it: the bot then never deletes it. */
     managed: boolean('managed').notNull().default(true),
     /** Directory message only: hash of what was last rendered, to skip identical edits. */
     contentHash: text('content_hash'),

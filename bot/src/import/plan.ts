@@ -1,7 +1,6 @@
 import {
   cleanGameName,
   DISCORD_LIMITS,
-  gameSortKey,
   isTooSmallForRole,
   LIMIT_FLAG_DEFAULTS,
   looksLikeSameGame,
@@ -9,7 +8,6 @@ import {
   OVERWRITE_MEMBER,
   OVERWRITE_ROLE,
   PERMISSIONS,
-  planPositions,
   snowflakeTime,
   type CatalogueSeed,
   type CatalogueSnapshot,
@@ -131,7 +129,7 @@ export interface Findings {
   /** Different people in at least one game. */
   people: number;
   leftElsewhere: number;
-  category: { name: string; channels: number; isSorted: boolean } | null;
+  category: { name: string; channels: number } | null;
   /** What the old file names and the server no longer has. */
   gone: ('category' | 'directory' | 'updates')[];
   updatesRefused: boolean;
@@ -420,15 +418,6 @@ export function planImport(
       category: category && {
         name: category.name,
         channels: now.channels.filter((c) => c.parentId === category.id).length,
-        // What the bot itself would change.
-        isSorted:
-          planPositions(
-            now.channels.map((c) => ({ ...c, isCategory: c.kind === 'category' })),
-            [category.id],
-            games
-              .filter((g) => g.placedBy === 'bot')
-              .map((g) => ({ channelId: g.channel.id, sortKey: gameSortKey(g.name) })),
-          ).length === 0,
       },
       updatesRefused: updates?.kind === 'text' && !mayPost,
       requiredRole: old.requiredRoleId

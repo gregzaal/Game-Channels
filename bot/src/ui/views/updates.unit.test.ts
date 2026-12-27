@@ -16,7 +16,7 @@ describe('updates and manage views', () => {
     checkMessage(noteView({ text: noteCopy.alreadyBack(longName(1)) }));
     checkMessage(
       noteView({
-        text: noteCopy.split(snowflake(1), 4, ['Games A–L', 'Games M–Z']),
+        text: noteCopy.newCategory(snowflake(1), 4, 'Games 2'),
         manageGameId: 1,
         seeSpace: true,
       }),

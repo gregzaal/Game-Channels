@@ -392,7 +392,7 @@ describe('the new bot in an imported server', () => {
         expect(ok, report).toBe(true);
         expect(report).toContain('6 games in the file: 6 imported, 0 not');
         expect(report).toContain('The hold is on.');
-        expect(report).toContain('The channels in it are not in alphabetical order now.');
+        expect(report).toContain('The order of the others never changes');
         expect(report).toContain('Keep it for now: 6 channels without an entry');
         world.requests.length = 0;
       },
@@ -481,7 +481,7 @@ describe('the new bot in an imported server', () => {
     expect(seenBy('Rust')).not.toContain(gone);
   });
 
-  it('makes channels for new games on hold, and sorts them only when it is over', async () => {
+  it('puts channels for new games last, and never changes the order of the others', async () => {
     const places = () =>
       [...app().guild.channels.values()].map(({ id, parentId, position }) => ({
         id,
@@ -511,8 +511,9 @@ describe('the new bot in an imported server', () => {
     await lift();
     await plays(app().people(4, 220), 'Something New');
     await app().advance(5 * MINUTE);
-    const names = ['another-new', 'bare', 'celeste', 'own', 'quiet', 'rust', 'something-new'];
+    const names = ['rust', 'celeste', 'own', 'bare', 'quiet', 'another-new', 'something-new'];
     expect(inOrder()).toEqual(names);
+    expect(app().requests).not.toContain(`PATCH /guilds/${GUILD}/channels`);
     expect(channelOf('Factorio').parentId).toBe(team);
   });
 
