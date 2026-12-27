@@ -208,7 +208,7 @@ export class AccessWriter {
   async write(
     game: GuildGameRow,
     change: OverwriteChange,
-    options: { parentId?: string; reason?: string } = {},
+    options: { parentId?: string | null; reason?: string } = {},
   ): Promise<WriteResult> {
     const { discord, memberships } = this.ctx.deps;
     const { guildId, channelId } = game;
@@ -262,7 +262,7 @@ export class AccessWriter {
       if (write.kind === 'replace_all') {
         const { overwrites } = write;
         const together = move && plan.writes.length === 1;
-        const edit = { overwrites, ...(together ? { parentId: parentId! } : {}) };
+        const edit = { overwrites, ...(together && parentId !== undefined ? { parentId } : {}) };
         const result = await discord.editChannel(guildId, channelId, edit, reason);
         if (!result.ok) return result;
         if (together) move = false;
@@ -287,8 +287,8 @@ export class AccessWriter {
       }
       await settle();
     }
-    if (move) {
-      const result = await discord.editChannel(guildId, channelId, { parentId: parentId! }, reason);
+    if (move && parentId !== undefined) {
+      const result = await discord.editChannel(guildId, channelId, { parentId }, reason);
       if (!result.ok) return result;
     }
     return { ok: true, more: false, overwrites: [...now.values()] };

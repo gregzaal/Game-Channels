@@ -1,3 +1,4 @@
+import { PERMISSIONS } from '@game-channels/core';
 import { describe, expect, it } from 'vitest';
 import { crashWorlds, AFTER, LONG, goOn, expectHealthy, everywhere, GUILD } from './testUtils.js';
 
@@ -47,6 +48,59 @@ describe('stopping anywhere while a game is archived or restored', () => {
         },
       );
       expect(calls).toBeGreaterThan(20);
+    },
+    LONG,
+  );
+
+  it(
+    'while a game goes to the archive from a category a person chose, and back',
+    async () => {
+      const inMine = async () => {
+        const world = await withPlayers([4, 4]);
+        const { guild } = world;
+        guild.byHand(() => {
+          const mine = guild.createChannel({ kind: 'category', name: 'Mine' });
+          const hidden = [
+            { id: GUILD, type: 0 as const, allow: 0n, deny: PERMISSIONS.viewChannel },
+          ];
+          const own = { kind: 'text', name: 'own', parentId: mine.id, overwrites: hidden } as const;
+          world.publicChannels.add(guild.createChannel(own).id);
+          guild.editChannel(world.channel('factorio').id, { parentId: mine.id });
+        });
+        await world.advance(MINUTE);
+        return world;
+      };
+      const home = (world: Awaited<ReturnType<typeof inMine>>) =>
+        world.categories().find((c) => c.id === world.channel('factorio').parentId)?.name;
+      await everywhere(
+        inMine,
+        (world) => world.act((g) => g.archive(GUILD, 1)),
+        async (world, at) => {
+          const recorded = (await world.game()).state !== 'active';
+          await goOn(world);
+          await expectHealthy(world, at);
+          expect(home(world), at).toBe(recorded ? 'Archived games' : 'Mine');
+          // However it got there, it finds its way back.
+          await world.act((g) => g.restore(GUILD, 1));
+          await world.advance(MINUTE);
+          expect(home(world), at).toBe('Mine');
+        },
+      );
+      await everywhere(
+        async () => {
+          const world = await inMine();
+          await world.act((g) => g.archive(GUILD, 1));
+          await world.advance(MINUTE);
+          return world;
+        },
+        (world) => world.act((g) => g.restore(GUILD, 1)),
+        async (world, at) => {
+          const recorded = (await world.game()).state !== 'archived';
+          await goOn(world);
+          await expectHealthy(world, at);
+          expect(home(world), at).toBe(recorded ? 'Mine' : 'Archived games');
+        },
+      );
     },
     LONG,
   );

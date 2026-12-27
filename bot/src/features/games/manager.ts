@@ -19,7 +19,7 @@ import type { Done, GameDetail, ManagedGame, ManageService } from '../manage/typ
 import { placeOf, type AccessWriter } from './access.js';
 import type { GamesContext } from './context.js';
 import type { OperationEngine } from './engine.js';
-import { mergeSchema, WITHOUT_CHANNEL, type Lifecycle } from './lifecycle.js';
+import { mergeSchema, preArchiveOf, WITHOUT_CHANNEL, type Lifecycle } from './lifecycle.js';
 import type { Players } from './players.js';
 import type { ChannelCheck, GameRef } from './service.js';
 
@@ -34,6 +34,10 @@ const lastSchema = z.object({
   merged: z.boolean().default(false),
 });
 const UNKNOWN = { result: 'unknown_game' } as const;
+
+/** In the archive it is the bot that placed the channel, and only the record says who did before. */
+const isPersons = (game: GuildGameRow): boolean =>
+  game.placedBy === 'person' || preArchiveOf(game)?.placedBy === 'person';
 
 type Catalogue = Pick<CatalogueRepository, 'observe'>;
 
@@ -178,7 +182,7 @@ export class Manager implements Pick<
     const slug = channelSlug(name, gameId);
     if (game.accessMode === 'thread') {
       await quietly(() => discord.editThread(guildId, game.threadId!, { name }, 'Renamed'));
-    } else if (game.channelId && game.placedBy === 'bot' && slug !== game.channelName) {
+    } else if (game.channelId && !isPersons(game) && slug !== game.channelName) {
       const { channelId: id } = game;
       // Saved first, so that it never looks like a person's rename.
       await games.update(gameId, { channelName: slug });

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AccessMode, PlacedBy } from './gameTypes.js';
+import { PLACED_BY, type AccessMode, type PlacedBy } from './gameTypes.js';
 import type { Overwrite, OverwriteChange } from './overwrites.js';
 
 const bits = z
@@ -15,7 +15,10 @@ export const preArchiveSchema = z
   .object({
     /** Who archived it. A game a person archived never comes back by itself. */
     by: z.enum(['quiet', 'person']),
+    /** The category it came from, and goes back to. */
     categoryId: z.string().nullable(),
+    /** Who chose that category. Missing in what older builds saved. */
+    placedBy: z.enum(PLACED_BY).optional(),
     overwrites: z.array(
       z.object({
         id: z.string(),
@@ -33,11 +36,13 @@ export type PreArchive = z.output<typeof preArchiveSchema>;
 export function serialisePreArchive(value: {
   by: 'quiet' | 'person';
   categoryId: string | null;
+  placedBy?: PlacedBy | undefined;
   overwrites: readonly Overwrite[];
 }): z.input<typeof preArchiveSchema> {
   return {
     by: value.by,
     categoryId: value.categoryId,
+    ...(value.placedBy ? { placedBy: value.placedBy } : {}),
     overwrites: value.overwrites.map((o) => ({
       id: o.id,
       type: o.type,
@@ -57,11 +62,10 @@ export type ArchiveStep =
    * `replace_all`, send both in one request. Otherwise send its writes first, then the
    * move, so the channel is never in the archive and still open.
    */
-  | { kind: 'close'; change: OverwriteChange; move: boolean };
+  | { kind: 'close'; change: OverwriteChange };
 
 export interface ArchivableGame {
   accessMode: AccessMode;
-  placedBy: PlacedBy;
   members: number;
   /** Overwrites on the channel that aren't a member's own entry. */
   otherEntries: number;
@@ -70,8 +74,8 @@ export interface ArchivableGame {
 /**
  * How to archive a game. Its members can still read it.
  *
- * A game too large for overwrites keeps its role. A channel a person placed is closed
- * where it is, because the bot never moves those.
+ * A game too large for overwrites keeps its role. Every channel moves, also from a category
+ * a person chose, because it goes back there when it returns.
  */
 export function planArchive(game: ArchivableGame, limits: { directMax: number }): ArchiveStep[] {
   const hasRole = game.accessMode !== 'direct' && game.accessMode !== 'thread';
@@ -79,7 +83,7 @@ export function planArchive(game: ArchivableGame, limits: { directMax: number })
   return [
     ...(hasRole && fits ? [{ kind: 'demote' as const }] : []),
     { kind: 'save' },
-    { kind: 'close', change: { lock: true }, move: game.placedBy === 'bot' },
+    { kind: 'close', change: { lock: true } },
   ];
 }
 

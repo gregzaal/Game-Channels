@@ -198,7 +198,6 @@ abstract class Mover implements OperationRunner {
   ): Promise<Partial<Room> | undefined> {
     if (room.stay) return undefined;
     if (!room.plan) {
-      if (game.placedBy === 'person') return { stay: true };
       const layout = await placement.read(game.guildId);
       const { ordinal, steps, onHold, noRoom } = await placement.plan(layout);
       if (onHold || noRoom) return { stay: true };
@@ -343,7 +342,8 @@ export class ArchiveChannel extends Mover {
         await games.update(game.id, {
           state: 'archived',
           archivedAt: ctx.now(),
-          ...(parentId ? { parentId } : {}),
+          // Where it is from now on is the bot's choice, and `save` kept whose it was.
+          ...(parentId ? { parentId, placedBy: 'bot' } : {}),
         });
         return next('after');
       }
@@ -363,6 +363,7 @@ export class ArchiveChannel extends Mover {
       preArchive: serialisePreArchive({
         by,
         categoryId: before ? before.categoryId : (channel?.parentId ?? null),
+        placedBy: before ? before.placedBy : game.placedBy,
         // Restoring needs no other, and those of people would outlive their stay in the server.
         overwrites: (before ?? channel)?.overwrites.filter((o) => o.id === game.guildId) ?? [],
       }),
@@ -516,6 +517,11 @@ const restoreSchema = roomSchema.extend({
   /** `auto` when enough people played it again. */
   by: z.enum(['auto', 'person']),
   week: z.number().default(0),
+  /**
+   * The category it came from, where null is none at all. Null as a whole when it can't go
+   * back there, and missing until that is known.
+   */
+  home: z.object({ id: z.string().nullable() }).nullable().optional(),
   /** People can use the channel again. */
   opened: z.boolean().default(false),
 });
@@ -523,7 +529,8 @@ type RestorePayload = z.output<typeof restoreSchema>;
 
 /**
  * `restore`: `open`, `room`, `move`, `after`, and `asked` and `ready` for those who asked for
- * it. People can write again before it moves.
+ * it. People can write again before it moves. It goes back where it came from, and like a new
+ * channel when that category is gone or full.
  */
 export class RestoreChannel extends Mover {
   async run(op: OperationRow): Promise<StepResult> {
@@ -565,25 +572,60 @@ export class RestoreChannel extends Mover {
       case 'room': {
         // The channel stays in the archive until the hold is over. People can use it there.
         const stay = payload.stay || (await ctx.policy()).hold;
+        if (!stay && payload.home === undefined) return next('room', await this.findHome(game));
+        if (!stay && payload.home) return next('move');
         const room = await this.makeRoom(op, game, placement, { ...payload, stay }, (change) =>
           ctx.deps.operations.savePayload(op.id, { ...payload, ...change }),
         );
         return room ? next('room', room) : next('move', { stay });
       }
       case 'move': {
-        const parentId = await this.categoryFor(game, placement, payload);
-        if (!parentId) return this.finish(game, payload);
+        const { home, stay } = payload;
+        const back = !stay && home ? home : null;
+        const parentId = back ? back.id : await this.categoryFor(game, placement, payload);
+        if (parentId === undefined) return this.finish(game, payload);
         const result = await access.write(game, {}, { parentId, reason });
         if (!result.ok) {
-          return result.failure.kind === 'missing'
-            ? this.refused(game, result.failure)
-            : next('room', this.afterMove(payload, result.failure));
+          if (result.failure.kind === 'missing') return this.refused(game, result.failure);
+          return next('room', back ? { home: null } : this.afterMove(payload, result.failure));
         }
-        return result.more ? next('move') : this.finish({ ...game, parentId }, payload);
+        if (result.more) return next('move');
+        const byPerson = game.placedBy === 'person' || preArchiveOf(game)?.placedBy === 'person';
+        const placedBy = back && byPerson ? 'person' : 'bot';
+        return this.finish({ ...game, parentId, placedBy }, payload);
       }
       default:
         return { kind: 'failed', reason: `unknown step ${op.step}` };
     }
+  }
+
+  /** Where it came from. Whatever isn't in the archive has a place already, and stays there. */
+  private async findHome(game: GuildGameRow): Promise<Pick<RestorePayload, 'home' | 'stay'>> {
+    const { ctx, archives } = this.d;
+    const { discord } = ctx.deps;
+    const { guildId } = game;
+    const { channels, resources } = await archives.read(guildId);
+    const isArchive = (id: string | null) => resources.some((r) => r.discordId === id);
+    // Fresh, because the cache may not know yet that the bot has just moved it.
+    const channel = await discord.getChannel(guildId, game.channelId!);
+    const now = channel.ok ? channel.value.parentId : game.parentId;
+    // Without any category, the one for archives was deleted, unless a person chose that.
+    const isChosen = now !== null || (game.placedBy === 'person' && game.parentId === null);
+    if (!isArchive(now) && isChosen) {
+      return { home: null, stay: true };
+    }
+    const none = { home: null, stay: false };
+    const saved = preArchiveOf(game);
+    if (!saved || isArchive(saved.categoryId)) return none;
+    const { categoryId } = saved;
+    if (categoryId === null) {
+      return saved.placedBy === 'person' ? { home: { id: null }, stay: false } : none;
+    }
+    const category = await discord.getChannel(guildId, categoryId);
+    if (!category.ok || category.value.hidden) return none;
+    const inIt = channels.filter((c) => c.parentId === categoryId).length;
+    const { limits } = await ctx.policy();
+    return inIt < limits.categorySize ? { home: { id: categoryId }, stay: false } : none;
   }
 
   /** Gives back what archiving took. Whoever was let in by hand meanwhile stays. */
@@ -627,6 +669,7 @@ export class RestoreChannel extends Mover {
     await this.d.ctx.deps.games.update(game.id, {
       state: 'active',
       parentId: game.parentId,
+      placedBy: game.placedBy,
       preArchive: null,
       archivedAt: null,
       keepArchive: false,
@@ -637,7 +680,7 @@ export class RestoreChannel extends Mover {
     const { ctx, cards, placement, archives, players } = this.d;
     const { memberships, logger } = ctx.deps;
     const { guildId } = game;
-    if (payload.plan && !payload.stay) {
+    if ((payload.plan || payload.home) && !payload.stay) {
       const placed = await placement.placeLast(guildId, game.channelId!);
       if (!placed.ok) logger.warn({ guildId, failure: placed.failure }, 'could not put it last');
     }

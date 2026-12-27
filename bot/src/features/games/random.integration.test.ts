@@ -12,8 +12,8 @@ const LIMITS = {
   [RUNTIME_FLAGS.DIRECT_MAX]: 14,
   // Room for two roles.
   [RUNTIME_FLAGS.ROLE_RESERVE]: 248,
-  [RUNTIME_FLAGS.THREADS_FROM]: 8,
-  [RUNTIME_FLAGS.CHANNELS_BELOW]: 7,
+  [RUNTIME_FLAGS.THREADS_FROM]: 10,
+  [RUNTIME_FLAGS.CHANNELS_BELOW]: 9,
   [RUNTIME_FLAGS.CATEGORY_SIZE]: 3,
   [RUNTIME_FLAGS.AUTO_CREATES_PER_DAY]: 100,
 };
@@ -50,15 +50,18 @@ describe('months in a small server, with every limit within reach', () => {
   });
   afterAll(async () => env?.stop());
 
-  // Seeds that get to all of it: roles, threads, a second category, and a channel made again.
-  it.each([5, 6, 7, 8, 11, 14, 23, 38])(
+  // Seeds that get to all of it: roles, a second category, a channel made again and one moved by hand.
+  it.each([6, 7, 8, 10, 11, 14, 15, 16])(
     'ends well, whatever happens (%i)',
     async (seed) => {
       const world = await World.create(db, { games: GAMES });
       world.flags = LIMITS;
       await world.directory();
       const next = numbers(seed);
-      const seen = { recreated: 0, role: 0, thread: 0, archived: 0, categories: 0 };
+      const mine = world.guild.byHand(() =>
+        world.guild.createChannel({ kind: 'category', name: 'Mine' }),
+      );
+      const seen = { moved: 0, recreated: 0, role: 0, thread: 0, archived: 0, categories: 0 };
       const history: string[] = [];
       let made = 0;
       const theirs = (name: string) => {
@@ -70,6 +73,8 @@ describe('months in a small server, with every limit within reach', () => {
         world.leaks.length = length;
         return channel;
       };
+      const own = theirs('own').id;
+      world.guild.byHand(() => world.guild.editChannel(own, { parentId: mine.id }));
       const theirRole = (holder: string): string =>
         world.guild.byHand(() => {
           const role = world.guild.createRole(`Crew ${++made}`);
@@ -140,6 +145,15 @@ describe('months in a small server, with every limit within reach', () => {
         ) {
           return world.guild.byHand(() => world.guild.deleteChannel(place));
         }
+        if (what === 24 && some.channelId && world.guild.channels.has(some.channelId)) {
+          // Into any category, also the one for archives, or out of all of them.
+          const homes = [null, ...world.categories().map((c) => c.id)];
+          const parentId = homes[next(homes.length)]!;
+          seen.moved += 1;
+          return world.guild.byHand(() => {
+            world.guild.editChannel(some.channelId!, { parentId });
+          });
+        }
         return world.advance(HOUR);
       };
       for (let i = 0; i < 90; i++) {
@@ -182,8 +196,9 @@ describe('months in a small server, with every limit within reach', () => {
       }
       // Otherwise this run says nothing about them.
       expect(seen.role, at).toBeGreaterThan(0);
-      expect(seen.categories, at).toBeGreaterThan(1);
+      expect(seen.categories, at).toBeGreaterThan(2);
       expect(seen.recreated, at).toBeGreaterThan(0);
+      expect(seen.moved, at).toBeGreaterThan(0);
       world.games.stop();
     },
     300_000,

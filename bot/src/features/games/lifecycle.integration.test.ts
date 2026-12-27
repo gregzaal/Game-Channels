@@ -142,22 +142,130 @@ describe('managing a game', () => {
       await settled();
     });
 
-    it('stays where a person put the channel', async () => {
-      await start();
-      const own = world.guild.byHand(() =>
-        world.guild.createChannel({ kind: 'category', name: 'Mine' }),
-      );
-      world.guild.byHand(() =>
-        world.guild.editChannel(world.channel('factorio').id, { parentId: own.id }),
-      );
-      await world.advance(MINUTE);
-      await act((g) => g.archive(GUILD, 1));
-      expect(world.channel('factorio').parentId).toBe(own.id);
-      expect(canWrite('factorio')).toBe(false);
-      await act((g) => g.restore(GUILD, 1));
-      expect(world.channel('factorio').parentId).toBe(own.id);
-      expect(canWrite('factorio')).toBe(true);
-      await settled();
+    describe('from a category a person chose', () => {
+      const byHand = <T>(change: () => T): T => world.guild.byHand(change);
+      const move = async (parentId: string | null): Promise<void> => {
+        byHand(() => world.guild.editChannel(world.channel('factorio').id, { parentId }));
+        await world.advance(MINUTE);
+      };
+      /** Factorio stands in a category of their own. */
+      const startInMine = async (flags: Record<string, unknown> = {}): Promise<string> => {
+        await start(flags);
+        const { id } = byHand(() => world.guild.createChannel({ kind: 'category', name: 'Mine' }));
+        await move(id);
+        expect(await world.game()).toMatchObject({ placedBy: 'person', parentId: id });
+        return id;
+      };
+
+      it('goes to the archive, and back to where it was', async () => {
+        const mine = await startInMine();
+        await act((g) => g.archive(GUILD, 1));
+        expect(home('factorio')).toBe('Archived games');
+        expect(canWrite('factorio')).toBe(false);
+        const before = world.discord.log.length;
+        await world.restart();
+        await world.daily();
+        expect(world.discord.log.slice(before).map((c) => c.method)).toEqual(['listChannels']);
+        await act((g) => g.restore(GUILD, 1));
+        expect(world.channel('factorio').parentId).toBe(mine);
+        expect(canWrite('factorio')).toBe(true);
+        expect(await world.game()).toMatchObject({ placedBy: 'person', parentId: mine });
+        // It isn't a one-off.
+        await act((g) => g.archive(GUILD, 1));
+        expect(home('factorio')).toBe('Archived games');
+        await act((g) => g.restore(GUILD, 1));
+        expect(world.channel('factorio').parentId).toBe(mine);
+        await settled();
+      });
+
+      it('goes and returns by itself, as people stop and start playing', async () => {
+        const mine = await startInMine();
+        // One that nobody ever wrote in is deleted instead.
+        byHand(() => world.guild.writes(world.channel('factorio').id, world.person(1)));
+        await world.advance(91 * DAY);
+        await world.daily();
+        await world.games.settled();
+        expect(home('factorio')).toBe('Archived games');
+        await world.plays(world.people(4), 1);
+        await world.daily();
+        await world.games.settled();
+        expect(world.channel('factorio').parentId).toBe(mine);
+        expect(await world.game()).toMatchObject({ state: 'active', placedBy: 'person' });
+      });
+
+      it('goes back to having no category at all', async () => {
+        await start();
+        await move(null);
+        await act((g) => g.archive(GUILD, 1));
+        expect(home('factorio')).toBe('Archived games');
+        await act((g) => g.restore(GUILD, 1));
+        expect(world.channel('factorio').parentId).toBeNull();
+        await settled();
+      });
+
+      it.each(['deleted', 'full'])('goes to Games when it is %s by then', async (why) => {
+        const mine = await startInMine({ [RUNTIME_FLAGS.CATEGORY_SIZE]: 2 });
+        await act((g) => g.archive(GUILD, 1));
+        const hidden = [
+          { id: GUILD, type: 0 as const, allow: 0n, deny: VIEW },
+          { id: world.guild.botId, type: 1 as const, allow: VIEW, deny: 0n },
+        ];
+        byHand(() => {
+          if (why === 'deleted') return world.guild.deleteChannel(mine);
+          for (const name of ['a', 'b'])
+            world.guild.createChannel({ kind: 'text', name, parentId: mine, overwrites: hidden });
+        });
+        await world.advance(MINUTE);
+        await act((g) => g.restore(GUILD, 1));
+        expect(home('factorio')).toBe('Games');
+        expect(await world.game()).toMatchObject({ state: 'active', placedBy: 'bot' });
+        await settled();
+      });
+
+      it('goes to Games when Discord refuses the way back', async () => {
+        const mine = await startInMine();
+        await act((g) => g.archive(GUILD, 1));
+        const { discord } = world;
+        const edit = discord.editChannel.bind(discord);
+        discord.editChannel = (guildId, id, change, reason) =>
+          change.parentId === mine ? Promise.resolve(REFUSED) : edit(guildId, id, change, reason);
+        await act((g) => g.restore(GUILD, 1));
+        expect(home('factorio')).toBe('Games');
+        await settled();
+      });
+
+      it('stays where a person moved it since', async () => {
+        await startInMine();
+        await act((g) => g.archive(GUILD, 1));
+        const other = byHand(() => world.guild.createChannel({ kind: 'category', name: 'Other' }));
+        await move(other.id);
+        await act((g) => g.restore(GUILD, 1));
+        expect(world.channel('factorio').parentId).toBe(other.id);
+        expect(canWrite('factorio')).toBe(true);
+        await settled();
+      });
+
+      it('returns although its archive was renamed and the category deleted', async () => {
+        const mine = await startInMine();
+        await act((g) => g.archive(GUILD, 1));
+        const { id, parentId } = world.channel('factorio');
+        byHand(() => world.guild.editChannel(id, { name: 'old-factory' }));
+        await world.advance(MINUTE);
+        byHand(() => world.guild.deleteChannel(parentId!));
+        await world.advance(MINUTE);
+        await act((g) => g.restore(GUILD, 1));
+        expect(world.guild.channel(id).parentId).toBe(mine);
+        await settled();
+      });
+
+      it('keeps the name a person gave the channel', async () => {
+        await startInMine();
+        await act((g) => g.archive(GUILD, 1));
+        await act((g) =>
+          g.editGame(GUILD, 1, { name: 'The Factory', matchNames: [], channelId: null }),
+        );
+        expect(world.texts().map((c) => c.name)).toContain('factorio');
+      });
     });
 
     it('opens another category when the archive is full', async () => {

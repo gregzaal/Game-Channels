@@ -16,6 +16,7 @@ describe('pre_archive', () => {
     const value = {
       by: 'quiet' as const,
       categoryId: '5',
+      placedBy: 'person' as const,
       overwrites: [{ id: '1', type: 0 as const, allow: 1n << 60n, deny: VIEW }],
     };
     const stored = JSON.parse(JSON.stringify({ ...serialisePreArchive(value), later: 1 }));
@@ -26,7 +27,6 @@ describe('pre_archive', () => {
 describe('planArchive', () => {
   const game = (over: Partial<ArchivableGame> = {}): ArchivableGame => ({
     accessMode: 'direct',
-    placedBy: 'bot',
     members: 20,
     otherEntries: 2,
     ...over,
@@ -37,7 +37,7 @@ describe('planArchive', () => {
   it('saves, then closes and moves', () => {
     expect(planArchive(game(), { directMax: 900 })).toEqual([
       { kind: 'save' },
-      { kind: 'close', change: { lock: true }, move: true },
+      { kind: 'close', change: { lock: true } },
     ]);
   });
 
@@ -45,13 +45,6 @@ describe('planArchive', () => {
     expect(kinds({ accessMode: 'role', members: 200 })).toEqual(['demote', 'save', 'close']);
     expect(kinds({ accessMode: 'demoting' })).toEqual(['demote', 'save', 'close']);
     expect(kinds({ accessMode: 'role', members: 899 })).toEqual(['save', 'close']);
-  });
-
-  it('closes a channel a person placed without moving it', () => {
-    expect(planArchive(game({ placedBy: 'person' }), { directMax: 900 }).at(-1)).toMatchObject({
-      kind: 'close',
-      move: false,
-    });
   });
 });
 

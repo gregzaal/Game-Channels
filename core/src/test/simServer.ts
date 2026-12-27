@@ -168,7 +168,6 @@ export class SimServer {
     for (const step of planArchive(
       {
         accessMode: game.mode,
-        placedBy: game.placedBy,
         members: game.members.size,
         otherEntries: others,
       },
@@ -182,9 +181,8 @@ export class SimServer {
           step.change,
         );
         const placement = this.place('archive');
-        if (step.move) this.runCategorySteps('archive', placement.steps);
-        const parentId = step.move ? this.categoryId('archive', placement.ordinal) : undefined;
-        this.closeOrOpen(game, writes, parentId);
+        this.runCategorySteps('archive', placement.steps);
+        this.closeOrOpen(game, writes, this.categoryId('archive', placement.ordinal));
       }
     }
     game.state = 'archived';
