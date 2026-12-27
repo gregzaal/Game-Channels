@@ -120,7 +120,7 @@ export function serverReport(
       'Nothing is posted in the channels that exist. Only new channels get a message at the top',
       hold
         ? 'The hold is on. Until it is over, the bot only lets people in and out and makes channels for new games. To end it, set lifecycle.hold to false in the table runtime_flags and restart the bot'
-        : 'The hold is off, so the bot begins to delete roles and archive quiet channels as soon as it runs. To check everything first, add --hold',
+        : 'The hold is off, so the bot begins to delete roles of small games as soon as it runs. To check everything first, add --hold',
     ]),
   );
 
@@ -207,11 +207,11 @@ export function serverReport(
       ),
     ]),
     ...section(
-      `Quiet for ${QUIET_DAYS} days or more (${found.quiet.length})`,
+      `Nobody wrote in these for ${QUIET_DAYS} days or more (${found.quiet.length})`,
       found.quiet.length === 0
         ? []
         : [
-            `These are archived ${later}, at most 25 a day, unless someone plays them. Switch that off in /setup to keep them all`,
+            `Nothing happens to them now. The old bot did not record who played what, so the bot counts from the import. It archives a channel once nobody has played the game or written there for ${QUIET_DAYS} days. Switch that off in /setup to keep them all`,
             ...found.quiet.map(({ name, days }) => `${name}: ${n(days, 'day')}`),
           ],
     ),

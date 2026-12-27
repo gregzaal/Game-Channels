@@ -511,8 +511,8 @@ describe('the new bot in an imported server', () => {
     await lift();
     await plays(app().people(4, 220), 'Something New');
     await app().advance(5 * MINUTE);
-    // Without the one that was archived.
-    expect(inOrder()).toEqual(['another-new', 'bare', 'celeste', 'own', 'rust', 'something-new']);
+    const names = ['another-new', 'bare', 'celeste', 'own', 'quiet', 'rust', 'something-new'];
+    expect(inOrder()).toEqual(names);
     expect(channelOf('Factorio').parentId).toBe(team);
   });
 
@@ -546,7 +546,8 @@ describe('the new bot in an imported server', () => {
       Celeste: 'role active',
       Factorio: 'direct active',
       Own: 'role active',
-      Quiet: 'direct archived',
+      // Nobody wrote in it for long, but the bot can't know yet whether anyone plays it.
+      Quiet: 'direct active',
       Rust: 'direct active',
     });
     everyChannelKeepsItsPeople();
@@ -590,18 +591,23 @@ describe('the new bot in an imported server', () => {
     await app().app.games.leave({ guildId: GUILD, userId: late }, Number(rows[0]!.id));
     await app().settle();
     same(seenBy('Rust'), who.rust);
-    // A new channel gets its message, and one that was archived comes back.
+    // A new channel gets its message.
     await plays(app().people(4, 310), 'Something New');
     await app().advance(5 * MINUTE);
     expect(app().messages('something-new')).toHaveLength(1);
+    // Quiet channels get the full time, counted from the import, 5 days ago by now.
+    await app().jump(50 * DAY);
+    await app().app.games.reconcile(GUILD, 'daily');
+    await app().advance(5 * MINUTE);
+    expect(await modes()).toMatchObject({ Quiet: 'direct active', Factorio: 'direct active' });
+    await app().jump(10 * DAY);
+    await app().app.games.reconcile(GUILD, 'daily');
+    await app().advance(5 * MINUTE);
+    expect(await modes()).toMatchObject({ Quiet: 'direct archived', Factorio: 'direct archived' });
+    same(seenBy('Factorio'), who.factorio);
+    // One that was archived comes back.
     await plays(app().people(4, 320), 'Quiet');
     await app().advance(5 * MINUTE);
     expect((await modes()).Quiet).toBe('direct active');
-    // Everything else is quiet for long enough.
-    await app().jump(65 * DAY);
-    await app().app.games.reconcile(GUILD, 'daily');
-    await app().advance(5 * MINUTE);
-    expect((await modes()).Factorio).toBe('direct archived');
-    same(seenBy('Factorio'), who.factorio);
   }, 120_000);
 });

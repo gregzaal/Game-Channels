@@ -23,6 +23,8 @@ export interface QuietGame {
   accessMode: AccessMode;
   source: GuildGameSource;
   channelId: string;
+  /** When the bot began to look after it. Nobody knows who played it before that. */
+  createdAt: Date;
   /** UTC day, or null when nobody was ever seen playing it here. */
   lastPlayedOn: string | null;
   /**
@@ -46,9 +48,9 @@ export interface QuietPlan {
 /**
  * Finds the games to archive or remove today.
  *
- * A game is quiet when nobody played it, nobody posted, and the channel itself is older
- * than the chosen number of days. The channel's age comes from its id and not from the
- * database, where an imported channel looks new.
+ * A game is quiet when nobody played it and nobody posted for the chosen number of days, and
+ * both the channel and the bot's own record of it are older than that. So a channel that was
+ * imported or taken over gets the full time first, however long nobody has written in it.
  */
 export function planQuiet(
   games: readonly QuietGame[],
@@ -71,6 +73,7 @@ export function planQuiet(
       if (game.quietSnoozedUntil && game.quietSnoozedUntil > now) return [];
       const lastUse = Math.max(
         snowflakeTime(game.channelId).getTime(),
+        game.createdAt.getTime(),
         game.lastMessageId === null ? 0 : snowflakeTime(game.lastMessageId).getTime(),
         // Played at any moment of that day.
         game.lastPlayedOn === null ? 0 : Date.parse(game.lastPlayedOn) + DAY_MS,
