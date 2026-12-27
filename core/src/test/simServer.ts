@@ -21,7 +21,6 @@ import {
   planPlacement,
   type CategoryState,
   type CategoryStep,
-  type PlacedGame,
 } from '../domain/categories.js';
 import type { AccessMode, PlacedBy } from '../domain/gameTypes.js';
 import type { Limits } from '../domain/limits.js';
@@ -434,21 +433,12 @@ export class SimServer {
       }));
   }
 
-  placedGames(kind: CategoryKind): PlacedGame[] {
-    return [...this.games.values()].flatMap((g) => {
-      if (g.channelId === null) return [];
-      const parent = this.guild.channel(g.channelId).parentId;
-      const category = this.categories.find((c) => c.kind === kind && c.discordId === parent);
-      return category
-        ? [
-            {
-              guildGameId: g.id,
-              ordinal: category.ordinal,
-              placedBy: g.placedBy,
-            },
-          ]
-        : [];
-    });
+  /** Games whose channel is in none of the categories. */
+  strays(): string[] {
+    const known = new Set<string | null>(this.categories.map((c) => c.discordId));
+    return [...this.games.values()].flatMap((g) =>
+      g.channelId === null || known.has(this.guild.channel(g.channelId).parentId) ? [] : [g.name],
+    );
   }
 
   private place(kind: CategoryKind) {

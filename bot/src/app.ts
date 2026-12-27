@@ -32,6 +32,7 @@ import { createGames, RestDiscordActions } from './features/games/index.js';
 import { inviteFeature } from './features/invite/index.js';
 import { createManage, MANAGING } from './features/manage/index.js';
 import { memberFeatures } from './features/members/index.js';
+import { orderFeatures } from './features/order/index.js';
 import { pingFeature } from './features/ping/index.js';
 import { setupHome } from './features/setup/dashboard.js';
 import { greetServer } from './features/setup/hello.js';
@@ -296,6 +297,11 @@ export async function createApp(deps: AppDeps) {
     },
     welcome,
     ...manage.features,
+    ...orderFeatures({
+      service: games,
+      permissions: manage.permissions,
+      home: (guildId) => setupHome(dashboard, guildId),
+    }),
     ...directory.features,
     ...memberParts.features,
   ]) {

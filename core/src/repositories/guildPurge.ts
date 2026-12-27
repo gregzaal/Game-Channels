@@ -21,6 +21,8 @@ export const SERVER_TABLES = [
   'memberships',
   'member_prefs',
   'guild_game_matches',
+  'channel_message_days',
+  'channel_orders',
   'guild_games',
   'guild_resources',
   'play_activity',

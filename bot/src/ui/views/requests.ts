@@ -30,6 +30,7 @@ export type AskAnswer = { name: string } & (
   | { kind: 'sent' | 'archived'; left: number }
   | { kind: 'joined' | 'again' | 'making' | 'never' | 'full' | 'off' | 'pick' }
   | { kind: 'exists' | 'in'; game: { id: number; channelId: string } }
+  | { kind: 'open'; channelId: string }
   | { kind: 'later' | 'wait' | 'limit'; until: Date }
 );
 
@@ -72,6 +73,8 @@ export function askView(answer: AskAnswer): MessageView {
       return say(
         `The admins said not now when you asked for ${name}. You can ask again ${inTime(answer.until)}.\n-# Each time they say not now, your wait for that game doubles.`,
       );
+    case 'open':
+      return say(`${name} has a channel already: ${channel(answer.channelId)}`);
     case 'never':
       return say(`The admins decided against a channel for ${name}.`);
     case 'limit':

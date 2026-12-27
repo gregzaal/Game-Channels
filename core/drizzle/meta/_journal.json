@@ -50,6 +50,13 @@
       "when": 1798310678098,
       "tag": "0006_channel_message",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798375663978,
+      "tag": "0007_channel_order",
+      "breakpoints": true
     }
   ]
 }

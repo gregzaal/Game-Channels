@@ -22,6 +22,7 @@ describe('housekeeping', () => {
       } as never,
       activity: { purge },
       requests: { purge: async () => 0 },
+      messageDays: { purge: async () => 0 },
       catalogue: { deleteUnusedObserved: async () => 0 },
       instanceId: 'test',
       logger: logger as never,

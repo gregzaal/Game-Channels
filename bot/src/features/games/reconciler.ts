@@ -1,4 +1,5 @@
 import {
+  channelSlug,
   inspectOverwrites,
   isTooSmallForRole,
   utcDay,
@@ -23,6 +24,7 @@ import type { PermissionCheck } from './permissions.js';
 import type { CategoryKind, Placement } from './placement.js';
 import type { Players } from './players.js';
 import type { RoleBudget, RoleWork } from './roles.js';
+import type { Sorting } from './sorting.js';
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -70,12 +72,15 @@ export interface ReconcilerDeps {
   lifecycle: Lifecycle;
   placement: Placement;
   archives: Placement;
+  sorting: Sorting;
   /** Parts of the pass that belong to other modules. Each runs in a turn of its own. */
   chores: readonly {
     name: string;
     when: 'always' | 'daily';
     run: (guildId: string) => Promise<void>;
   }[];
+  /** The rest of the daily work, which is long and takes turns of its own. */
+  afterDaily: (guildId: string) => Promise<void>;
   /** Servers this process is connected to. */
   guildIds: () => Iterable<string>;
 }
@@ -211,7 +216,11 @@ export class Reconciler {
     for (const game of await games.list(guildId, SETTLED)) {
       if (game.accessMode === 'thread') {
         if (changed.has(game.threadId ?? '')) suspects.push(game.id);
-      } else if (changed.has(game.channelId ?? '') || changed.has(game.roleId ?? '')) {
+      } else if (
+        [game.channelId, game.roleId].some((id) => id !== null && changed.has(id)) ||
+        // Someone deleted the category it was in.
+        (game.parentId !== null && changed.has(game.parentId) && !byId.has(game.parentId))
+      ) {
         concerned.push(game);
       }
     }
@@ -220,6 +229,7 @@ export class Reconciler {
       const channel = byId.get(game.channelId ?? '');
       if (this.looksWrong(game, channel, rows.get(game.id) ?? [], policy)) suspects.push(game.id);
     }
+    await this.d.sorting.check(guildId);
     return suspects;
   }
 
@@ -399,6 +409,7 @@ export class Reconciler {
     engine.wake(guildId);
     if (!suspects) return;
     if (!(await this.inspectAll(guildId, suspects))) return this.passSoon(guildId);
+    await ctx.run(guildId, 'look at the order', () => this.d.sorting.check(guildId));
     if (daily) await this.findLeavers(guildId);
     await ctx.run(guildId, 'roles', () => this.d.budget.consider(guildId));
     if (!(await this.finishAll(guildId))) this.unfinished(guildId);
@@ -430,6 +441,7 @@ export class Reconciler {
           await area.tidy(guildId);
         });
       }
+      await this.d.afterDaily(guildId);
       const before = new Date(ctx.now().getTime() - KEEP_OPERATIONS_MS);
       await ctx.deps.operations.deleteFinished(guildId, before);
     }
@@ -527,7 +539,7 @@ export class Reconciler {
   ): boolean {
     if (!channel || channel.hidden || this.roleIsGone(game)) return true;
     if (channel.name !== game.channelName) return true;
-    if (game.placedBy === 'bot' && channel.parentId !== game.parentId) return true;
+    if (channel.parentId !== game.parentId) return true;
     const { reset, botMissing, removed, found } = this.access(channel, rows, game);
     if (reset || removed.length > 0 || found.length > 0) return true;
     return (
@@ -695,9 +707,12 @@ export class Reconciler {
     if (left.length > 0 || strangers.length > 0) ctx.changed(guildId);
   }
 
-  /** A rename or a move by a person stands, and the bot never moves that channel again. */
+  /**
+   * A rename or a move by a person stands. A channel put in a category that isn't the bot's
+   * stays there, and one that is put back among the others is the bot's to place again.
+   */
   private async acceptPlace(game: GuildGameRow, channel: ChannelInfo): Promise<void> {
-    const { discord, games, operations } = this.d.ctx.deps;
+    const { discord, games, operations, resources } = this.d.ctx.deps;
     const renamed = game.channelName !== null && channel.name !== game.channelName;
     const moved = channel.parentId !== game.parentId;
     // Unknown since Discord didn't say what came of a rename.
@@ -716,13 +731,22 @@ export class Reconciler {
         return;
       }
     }
+    const own = await resources.list(game.guildId, 'games_category');
+    const isBack =
+      game.state !== 'archived' &&
+      moved &&
+      own.some((c) => c.discordId === channel.parentId) &&
+      channel.name === channelSlug(game.name, game.id);
     await games.update(game.id, {
-      placedBy: 'person',
+      placedBy: isBack ? 'bot' : 'person',
       channelName: channel.name,
       parentId: channel.parentId,
       // Whoever takes care of an old archive wants to have it.
       ...(game.state === 'archived' ? { keepArchive: true } : {}),
     });
+    if (moved && game.state !== 'archived') {
+      await this.d.sorting.arrived(game.guildId, channel.id, game.parentId);
+    }
   }
 
   /** Records that the bot's channels need putting back into categories. */

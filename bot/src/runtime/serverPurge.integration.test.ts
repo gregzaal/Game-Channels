@@ -123,6 +123,11 @@ describe('deleting removed servers', () => {
                     VALUES (${card!.id}, ${USER}, ${g}, ${game!.id}, true)`);
       await run(sql`INSERT INTO game_request_waits (guild_id, game_id, user_id, refusals)
                     VALUES (${g}, ${game!.id}, ${USER}, 1)`);
+      await run(sql`INSERT INTO channel_message_days (guild_id, guild_game_id, day, writers)
+                    VALUES (${g}, ${row!.id}, '2026-05-10', 2)`);
+      await run(
+        sql`INSERT INTO channel_orders (guild_id, category_id, known) VALUES (${g}, '1', '{}')`,
+      );
       await run(sql`INSERT INTO operations (guild_id, kind, step, idempotency_key)
                     VALUES (${g}, 'create', 'start', ${g})`);
       await new AlertRepository(env.handle.db).raise({ key: 'x', target: g, message: 'x' });

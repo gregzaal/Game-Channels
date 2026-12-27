@@ -2,12 +2,14 @@ import { afterAll, beforeAll, expect } from 'vitest';
 import {
   ActivityRepository,
   CatalogueRepository,
+  ChannelOrderRepository,
   GameRequestRepository,
   GuildGameRepository,
   GuildRepository,
   GuildResourceRepository,
   MemberPrefsRepository,
   MembershipRepository,
+  MessageDayRepository,
   normaliseGameName,
   OperationRepository,
   parseGuildSettings,
@@ -132,6 +134,7 @@ const SYNC = new Set([
   'isRoleAbove',
   'specialChannels',
   'botPermissions',
+  'canManage',
   'cooldownMs',
 ]);
 
@@ -182,6 +185,8 @@ export class World {
       resources: new GuildResourceRepository(db),
       updates: new UpdateRepository(db),
       requests: new GameRequestRepository(db),
+      orders: new ChannelOrderRepository(db),
+      messageDays: new MessageDayRepository(db),
     };
     this.guild.onChange = (ids) => {
       for (const id of ids) {
@@ -254,6 +259,8 @@ export class World {
         resources: this.mortal(this.repos.resources, life),
         updates: this.mortal(this.repos.updates, life),
         requests: this.mortal(this.repos.requests, life),
+        orders: this.mortal(this.repos.orders, life),
+        messageDays: this.mortal(this.repos.messageDays, life),
         activity: this.mortal(new ActivityRepository(this.db), life),
         settings: guilds,
         changeSettings: this.settings,
@@ -507,6 +514,12 @@ export class World {
 
   async state(userId: string, gameId = 1): Promise<string | undefined> {
     return (await this.repos.memberships.get(GUILD, userId, gameId))?.state;
+  }
+
+  /** What is stored about the server besides its settings. */
+  async metadata(): Promise<Record<string, unknown>> {
+    const row = await new GuildRepository(this.db).ensure(GUILD);
+    return row.metadata as Record<string, unknown>;
   }
 
   async readSettings() {

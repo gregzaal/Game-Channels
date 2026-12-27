@@ -1,5 +1,6 @@
 import {
   CatalogueRepository,
+  ChannelOrderRepository,
   cleanGameName,
   compareSortKeys,
   GameRequestRepository,
@@ -8,9 +9,11 @@ import {
   GuildResourceRepository,
   hasRoomForMember,
   MembershipRepository,
+  MessageDayRepository,
   OperationRepository,
   PERMISSIONS,
   UpdateRepository,
+  type ChannelOrder,
   type Database,
   type GuildGameRow,
   type OperationKind,
@@ -39,11 +42,15 @@ import {
   nameOf,
 } from './lifecycle.js';
 import { Manager } from './manager.js';
+import { MovedCard } from './movedCard.js';
+import { NewGames } from './newGames.js';
+import { OrderDesk, type OrderChoice } from './orderDesk.js';
 import { PermissionCheck } from './permissions.js';
 import { Placement, ServerUnavailableError } from './placement.js';
 import { Players } from './players.js';
 import { Purge } from './purge.js';
 import { Quiet } from './quiet.js';
+import { Existing, type ExistingChoice } from './existing.js';
 import { Introductions } from './introductions.js';
 import { Reconciler, type ReconcileReason } from './reconciler.js';
 import type {
@@ -66,8 +73,10 @@ import type {
   ServerStatus,
   Sighting,
   Space,
+  SwitchOnChannel,
 } from './service.js';
 import { ChangeAccess, RoleBudget, RoleWork } from './roles.js';
+import { Sorting } from './sorting.js';
 import { Suggestions, type Made, type MakeInput } from './suggestions.js';
 import { Threads } from './threads.js';
 import { Welcome } from './welcome.js';
@@ -84,7 +93,14 @@ export { subjects } from './cards.js';
 
 export type CreateGamesDeps = Omit<
   GamesDeps,
-  'games' | 'memberships' | 'operations' | 'resources' | 'updates' | 'requests'
+  | 'games'
+  | 'memberships'
+  | 'operations'
+  | 'resources'
+  | 'updates'
+  | 'requests'
+  | 'orders'
+  | 'messageDays'
 > & {
   db: Database;
   /** Servers this process is connected to. */
@@ -111,6 +127,8 @@ export function createGames({ db, guildIds, onOperation, ...deps }: CreateGamesD
       resources: new GuildResourceRepository(db),
       updates: new UpdateRepository(db),
       requests: new GameRequestRepository(db),
+      orders: new ChannelOrderRepository(db),
+      messageDays: new MessageDayRepository(db),
     },
     {
       guildIds,
@@ -182,6 +200,21 @@ const refOf = (game: GuildGameRow): GameRef => ({
   ...(game.accessMode === 'thread' ? { thread: true } : {}),
 });
 
+const choiceSchema = z.object({
+  catalogueIds: z.array(z.coerce.number()).default([]),
+  existing: z
+    .array(
+      z.object({
+        gameId: z.number(),
+        channelId: z.string(),
+        roleId: z.string().nullable().default(null),
+        use: z.boolean(),
+      }),
+    )
+    .default([]),
+  sortToo: z.boolean().default(false),
+});
+
 interface SwitchOnRun {
   gameIds: Set<number>;
   finished: Set<number>;
@@ -204,6 +237,10 @@ export class Games implements GamesService, ManageService {
   private readonly purge: Purge;
   private readonly manager: Manager;
   private readonly lifecycle: Lifecycle;
+  private readonly order: OrderDesk;
+  private readonly newGames: NewGames;
+  private readonly existing: Existing;
+  private readonly moved: MovedCard;
   /** Who left a server, until that is saved. A new entry for each time they leave. */
   private readonly left = new Map<string, symbol>();
   private readonly runs = new Set<SwitchOnRun>();
@@ -220,7 +257,19 @@ export class Games implements GamesService, ManageService {
     this.cards = new Cards(ctx);
     this.permissions = new PermissionCheck(ctx, this.cards);
     const { engine, access, cards, permissions } = this;
-    const placement = new Placement(ctx);
+    const sorting = new Sorting({
+      ctx,
+      cards,
+      permissions,
+      engine,
+      onMoved: (guildId) => this.moved.soon(guildId),
+    });
+    this.moved = new MovedCard({ ctx, cards, sorting });
+    const order = new OrderDesk({ ctx, cards, sorting });
+    this.order = order;
+    const newGames = new NewGames({ ctx, cards });
+    this.newGames = newGames;
+    const placement = new Placement(ctx, 'games_category', sorting);
     const archives = new Placement(ctx, 'archive_category');
     const welcome = new Welcome(ctx);
     const roles = new RoleWork(ctx, access, cards);
@@ -250,6 +299,18 @@ export class Games implements GamesService, ManageService {
       mergeArchived: ({ guildId, id }, into) => this.manager.merge(guildId, id, into.id, 'archive'),
     });
     players.suggestions = this.suggestions;
+    const existing = new Existing({
+      ctx,
+      cards,
+      engine,
+      sorting,
+      checkChannel: (guildId, channelId) => this.checkChannel(guildId, channelId),
+      checkRole: (guildId, roleId) => this.checkRole(guildId, roleId),
+      addGame: (input) => this.addGame(input),
+    });
+    players.existing = existing;
+    this.existing = existing;
+    engine.register('open_channel', existing);
     this.quiet = new Quiet(ctx, engine, cards, lifecycle, players);
     this.purge = new Purge({ ctx, engine, cards, permissions, archives });
     this.manager = new Manager({
@@ -261,6 +322,8 @@ export class Games implements GamesService, ManageService {
       catalogue,
       refOf,
       checkChannel: (guildId, channelId) => this.checkChannel(guildId, channelId),
+      placeIn: (guildId, channelId) => order.placeOf(guildId, channelId),
+      canReopen: existing.canReopen,
       onRenamed: (guildId) => this.updateIntroductions(guildId),
     });
     this.introductions = new Introductions(ctx);
@@ -279,9 +342,17 @@ export class Games implements GamesService, ManageService {
       lifecycle,
       placement,
       archives,
+      sorting,
+      afterDaily: async (id) => {
+        await sorting.daily(id);
+        await order.offer(id);
+      },
       guildIds,
       chores: [
         { name: 'suggestions', when: 'always', run: (id) => suggestions.postMissing(id) },
+        { name: 'moved channels', when: 'always', run: (id) => this.moved.postMissing(id) },
+        { name: 'channels to ask about', when: 'always', run: (id) => existing.postMissing(id) },
+        { name: 'open channels', when: daily, run: (id) => existing.forgetGone(id) },
         { name: 'who asked', when: daily, run: (id) => suggestions.forgetGone(id) },
         { name: 'games that return', when: daily, run: (id) => players.lookForReturns(id) },
         { name: 'quiet report', when: 'always', run: (id) => quiet.resume(id) },
@@ -290,6 +361,7 @@ export class Games implements GamesService, ManageService {
         { name: 'threads', when: 'always', run: (id) => threads.consider(id) },
         { name: 'channel messages', when: 'always', run: (id) => introductions.catchUp(id) },
         { name: 'space', when: daily, run: (id) => purge.suggest(id) },
+        { name: 'a full category', when: 'always', run: (id) => newGames.consider(id) },
       ],
     });
 
@@ -353,6 +425,10 @@ export class Games implements GamesService, ManageService {
     });
     engine.register('switch_on', this.switchOnRunner());
     engine.onFinished((op, ok) => this.finished(op, ok));
+    engine.onFinished((op) => {
+      sorting.finished(op);
+      void ctx.run(op.guildId, 'a full category', () => newGames.consider(op.guildId));
+    });
     if (onOperation) engine.onFinished((op, ok) => onOperation(op.kind, ok));
   }
 
@@ -564,6 +640,10 @@ export class Games implements GamesService, ManageService {
     await this.acts(who);
     if (!(await this.ctx.settings(guildId)).switchedOnAt) return { result: 'off' };
     const clean = cleanGameName(name) ?? `Game ${catalogueId}`;
+    const open = (await this.existing.openChannels(guildId)).find(
+      (c) => c.catalogueId === catalogueId,
+    );
+    if (open) return { result: 'open', channelId: open.channelId };
     const asked = await this.suggestions.ask(who, catalogueId, clean);
     if (asked !== 'has_channel') return asked;
     const game = (await games.matching(guildId, catalogueId))!;
@@ -683,11 +763,17 @@ export class Games implements GamesService, ManageService {
   async switchOn(input: {
     guildId: string;
     catalogueIds: number[];
+    /** Channels that are there already, and whether each is to be used or left as it is. */
+    existing?: SwitchOnChannel[];
+    /** Lets the bot sort the used ones as well. */
+    sortToo?: boolean;
     onProgress?: (progress: Progress) => void;
   }): Promise<Progress> {
     const { guildId } = input;
-    const { changeSettings, operations, logger } = this.ctx.deps;
+    const { changeSettings, operations, orders, logger } = this.ctx.deps;
     const now = this.ctx.now();
+    // A server that ran before has an order of its own, so there an admin has to start it.
+    if (!(await this.ctx.settings(guildId)).switchedOnAt) await orders.start(guildId, now);
     await changeSettings.change(
       guildId,
       (current) => ({ enabled: true, switchedOnAt: current.switchedOnAt ?? now.toISOString() }),
@@ -698,7 +784,11 @@ export class Games implements GamesService, ManageService {
         guildId,
         kind: 'switch_on',
         step: 'record',
-        payload: { catalogueIds: [...new Set(input.catalogueIds)] },
+        payload: {
+          catalogueIds: [...new Set(input.catalogueIds)],
+          existing: input.existing ?? [],
+          sortToo: input.sortToo ?? false,
+        },
         idempotencyKey: `switch_on:${guildId}:${now.toISOString()}`,
         createdAt: now,
       },
@@ -732,8 +822,19 @@ export class Games implements GamesService, ManageService {
   private async recordChoice(op: OperationRow): Promise<number[]> {
     const { games, operations } = this.ctx.deps;
     const { guildId } = op;
-    const ids = (op.payload as { catalogueIds?: unknown }).catalogueIds;
-    const catalogue = await games.catalogue(Array.isArray(ids) ? ids.map(Number) : []);
+    const { catalogueIds, existing, sortToo } = choiceSchema.parse(op.payload);
+    for (const { gameId, channelId, use } of existing) {
+      if (!use) await this.existing.leaveOpen(guildId, gameId, channelId);
+    }
+    const uses = new Map<number, Record<string, unknown>>();
+    for (const { gameId, channelId, roleId, use } of existing) {
+      // It may have been deleted, or become something else, since the preview.
+      if (!use || (await this.checkChannel(guildId, channelId)).result !== 'ok') continue;
+      const isRoleFine = roleId && (await this.checkRole(guildId, roleId)).result === 'ok';
+      const role = isRoleFine ? { adoptRoleId: roleId } : {};
+      uses.set(gameId, { adoptChannelId: channelId, sortToo, ...role });
+    }
+    const catalogue = await games.catalogue([...catalogueIds, ...uses.keys()]);
     const chosen = [...catalogue]
       .map(([id, { name }]) => ({ id, name, key: gameSortKey(name) }))
       // In this order each new channel goes last, and none has to be moved.
@@ -745,7 +846,8 @@ export class Games implements GamesService, ManageService {
         guildId,
         catalogueId: id,
         name,
-        source: 'starter',
+        source: uses.has(id) ? 'adopted' : 'starter',
+        payload: uses.get(id) ?? {},
         createdAt: at(i),
       });
       // One that is under way already may be from this choice, recorded before a restart.
@@ -1106,6 +1208,73 @@ export class Games implements GamesService, ManageService {
     return this.purge.keep(guildId, updateId, gameIds);
   }
 
+  // -- The order of channels --------------------------------------------------------------------
+
+  answerMoved(...input: Parameters<MovedCard['answer']>) {
+    return this.moved.answer(...input);
+  }
+
+  orderInfo(guildId: string) {
+    return this.order.info(guildId);
+  }
+
+  changeOrder(...input: Parameters<OrderDesk['change']>) {
+    return this.order.change(...input);
+  }
+
+  previewOrder(...input: Parameters<OrderDesk['preview']>) {
+    return this.order.preview(...input);
+  }
+
+  beginSorting(guildId: string, by: Exclude<ChannelOrder, 'hand'>, choice: OrderChoice, u: string) {
+    return this.order.begin(guildId, by, choice, u);
+  }
+
+  declineSorting(guildId: string, updateId: number, byUserId: string) {
+    return this.order.decline(guildId, updateId, byUserId);
+  }
+
+  freePlaces(guildId: string, channelIds: readonly string[] | 'all') {
+    return this.order.free(guildId, channelIds);
+  }
+
+  async placeKept(guildId: string, gameId: number, kept: boolean): Promise<boolean> {
+    const game = await this.ctx.deps.games.get(guildId, gameId);
+    if (!game?.channelId) return false;
+    if (kept) await this.order.keep(guildId, [game.channelId]);
+    else await this.order.free(guildId, [game.channelId]);
+    return true;
+  }
+
+  /** Channels named after some of these games, the most recently used first. */
+  existingChannels(guildId: string, games: ReadonlyMap<number, string>) {
+    return this.existing.list(guildId, games);
+  }
+
+  answerExisting(guildId: string, updateId: number, choice: ExistingChoice, byUserId: string) {
+    return this.existing.answer(guildId, updateId, choice, byUserId);
+  }
+
+  unpostedExisting(guildId: string) {
+    return this.existing.unposted(guildId);
+  }
+
+  reopen(guildId: string, gameId: number) {
+    return this.existing.reopen(guildId, gameId);
+  }
+
+  categoryForNewGames(guildId: string) {
+    return this.newGames.current(guildId);
+  }
+
+  chooseCategory(...input: Parameters<NewGames['choose']>) {
+    return this.newGames.choose(...input);
+  }
+
+  fullCategorySeen(guildId: string, updateId: number, byUserId: string) {
+    return this.newGames.seen(guildId, updateId, byUserId);
+  }
+
   /** Whether an admin chose to do without the channel people pick their games in. */
   async isDirectoryOff(guildId: string): Promise<boolean> {
     const [row] = await this.ctx.deps.resources.list(guildId, 'directory_channel');
@@ -1225,6 +1394,10 @@ export class Games implements GamesService, ManageService {
     const result: MyGames = {
       games: [],
       left: [],
+      open: (await this.existing.openChannels(guildId)).map(({ catalogueId, ...c }) => ({
+        id: catalogueId,
+        ...c,
+      })),
       autoAdd: await prefs.isAutoAdd(guildId, userId),
     };
     for (const row of rows) {

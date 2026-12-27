@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   lastPosition,
-  nextMisplaced,
+  isMisplaced,
   planEmptyCategories,
   planPlacement,
   planPositions,
@@ -54,22 +54,42 @@ describe('planPlacement', () => {
   });
 });
 
-describe('nextMisplaced', () => {
-  const categories = [category(0, 1), category(1, 1)];
-  const game = (ordinal: number | null, placedBy: 'bot' | 'person' = 'bot') => ({
-    guildGameId: 1,
-    ordinal,
-    placedBy,
+describe('isMisplaced', () => {
+  const known = {
+    ours: new Set(['games', 'games 2']),
+    archives: new Set(['archive']),
+    all: new Set(['games', 'games 2', 'archive', 'genre']),
+    isArchive: false,
+  };
+  const game = (
+    parentId: string | null,
+    savedParentId: string | null = parentId,
+    placedBy: 'bot' | 'person' = 'bot',
+  ) => ({ parentId, savedParentId, placedBy });
+
+  it('leaves a channel in any category there is', () => {
+    expect(isMisplaced(game('games 2'), known)).toBe(false);
+    expect(isMisplaced(game('genre'), known)).toBe(false);
+    expect(isMisplaced(game('genre', 'genre', 'person'), known)).toBe(false);
   });
 
-  it('finds channels in none of the categories, and leaves all others', () => {
-    expect(nextMisplaced(categories, [game(0), game(1)])).toBeNull();
-    expect(nextMisplaced(categories, [game(0), game(null)])).toEqual(game(null));
-    expect(nextMisplaced(categories, [game(2)])).toEqual(game(2));
+  it('finds one whose category was deleted, whoever had chosen it', () => {
+    expect(isMisplaced(game(null, 'gone'), known)).toBe(true);
+    expect(isMisplaced(game(null, 'gone', 'person'), known)).toBe(true);
+    expect(isMisplaced(game(null, null), known)).toBe(true);
   });
 
-  it('leaves alone what a person placed', () => {
-    expect(nextMisplaced(categories, [game(null, 'person')])).toBeNull();
+  it('leaves one that a person took out of its category', () => {
+    expect(isMisplaced(game(null, 'genre'), known)).toBe(false);
+    expect(isMisplaced(game(null, null, 'person'), known)).toBe(false);
+  });
+
+  it('keeps archives and games apart', () => {
+    expect(isMisplaced(game('archive'), known)).toBe(true);
+    const archives = { ...known, ours: known.archives, isArchive: true };
+    expect(isMisplaced(game('archive'), archives)).toBe(false);
+    expect(isMisplaced(game('games'), archives)).toBe(true);
+    expect(isMisplaced(game('genre', 'genre', 'person'), archives)).toBe(false);
   });
 });
 

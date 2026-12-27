@@ -1,6 +1,7 @@
-import { and, eq, gte, inArray, ne, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, ne, sql, isNotNull } from 'drizzle-orm';
 import type { Database, Executor } from '../db/client.js';
 import {
+  gameNames,
   games,
   guildGameMatches,
   guildGames,
@@ -71,7 +72,7 @@ export class GuildGameRepository {
         .values({ guildId, gameId: catalogueId, guildGameId: game!.id, disposition: 'match' })
         .onConflictDoUpdate({
           target: [guildGameMatches.guildId, guildGameMatches.gameId],
-          set: { guildGameId: game!.id, disposition: 'match' },
+          set: { guildGameId: game!.id, disposition: 'match', openChannelId: null },
         });
       const [operation] = await tx
         .insert(operations)
@@ -167,6 +168,16 @@ export class GuildGameRepository {
       .where(eq(guildGames.id, id));
   }
 
+  /** What the order of channels goes by, for many games at once. */
+  async saveScores(scores: ReadonlyMap<number, number>): Promise<void> {
+    if (scores.size === 0) return;
+    const rows = [...scores].map(([id, score]) => ({ id, score }));
+    await this.db.execute(sql`
+      UPDATE guild_games g SET sort_score = s.score
+        FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS s(id bigint, score float8)
+       WHERE g.id = s.id`);
+  }
+
   /**
    * Moves a game on to another state, together with the work that does it. Returns
    * undefined and changes nothing when the game has left `from` meanwhile, or when that
@@ -222,6 +233,16 @@ export class GuildGameRepository {
       .onConflictDoNothing({ target: operations.idempotencyKey })
       .returning({ id: operations.id });
     if (added.length < work.length) throw new Rollback();
+  }
+
+  /** Every known name of these catalogue games, normalised. */
+  async namesOf(ids: readonly number[]): Promise<{ gameId: number; name: string }[]> {
+    if (ids.length === 0) return [];
+    return this.db
+      .select({ gameId: gameNames.gameId, name: gameNames.normName })
+      .from(gameNames)
+      .where(inArray(gameNames.gameId, [...ids]))
+      .orderBy(gameNames.gameId, gameNames.normName);
   }
 
   /** Which catalogue games lead to each of a server's games, by name. */
@@ -319,7 +340,7 @@ export class GuildGameRepository {
       )
       .onConflictDoUpdate({
         target: [guildGameMatches.guildId, guildGameMatches.gameId],
-        set: { guildGameId, disposition: 'match' },
+        set: { guildGameId, disposition: 'match', openChannelId: null },
       });
   }
 
@@ -347,8 +368,69 @@ export class GuildGameRepository {
       .values({ guildId, gameId: catalogueId, guildGameId: null, disposition })
       .onConflictDoUpdate({
         target: [guildGameMatches.guildId, guildGameMatches.gameId],
-        set: { guildGameId: null, disposition },
+        set: { guildGameId: null, disposition, openChannelId: null },
       });
+  }
+
+  /**
+   * A game gets no channel of the bot's, because it has this one, which the bot leaves alone.
+   * One it had and lost is forgotten.
+   */
+  async leaveOpen(guildId: string, catalogueId: number, channelId: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      const old = await this.matching(guildId, catalogueId, tx);
+      if (old) await this.leadTo(tx, old.id, channelId);
+      const values = {
+        guildGameId: null,
+        disposition: 'never_suggest' as const,
+        openChannelId: channelId,
+      };
+      await tx
+        .insert(guildGameMatches)
+        .values({ guildId, gameId: catalogueId, ...values })
+        .onConflictDoUpdate({
+          target: [guildGameMatches.guildId, guildGameMatches.gameId],
+          set: values,
+        });
+    });
+  }
+
+  /** Forgets a game, whose names lead to a channel that the bot leaves alone. */
+  private async leadTo(tx: Executor, id: number, channelId: string): Promise<void> {
+    await tx
+      .update(guildGameMatches)
+      .set({ disposition: 'never_suggest', guildGameId: null, openChannelId: channelId })
+      .where(eq(guildGameMatches.guildGameId, id));
+    await tx.delete(guildGames).where(eq(guildGames.id, id));
+  }
+
+  /** Forgets a game whose channel goes back to the server, and records the work that takes. */
+  async giveBack(
+    id: number,
+    channelId: string,
+    operation: typeof operations.$inferInsert,
+  ): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await this.leadTo(tx, id, channelId);
+      await tx.insert(operations).values(operation).onConflictDoNothing();
+    });
+  }
+
+  /** Games whose channel the bot leaves alone. */
+  async openChannels(
+    guildId: string,
+  ): Promise<{ catalogueId: number; name: string; channelId: string }[]> {
+    const rows = await this.db
+      .select({
+        catalogueId: guildGameMatches.gameId,
+        name: games.name,
+        channelId: guildGameMatches.openChannelId,
+      })
+      .from(guildGameMatches)
+      .innerJoin(games, eq(games.id, guildGameMatches.gameId))
+      .where(and(eq(guildGameMatches.guildId, guildId), isNotNull(guildGameMatches.openChannelId)))
+      .orderBy(games.name, games.id);
+    return rows.flatMap((r) => (r.channelId === null ? [] : [{ ...r, channelId: r.channelId }]));
   }
 
   /**

@@ -62,6 +62,8 @@ describe('schema on a real Postgres', () => {
     expect(result.rows.map((r) => r.table_name).sort()).toEqual([
       'alerts',
       'catalogue_state',
+      'channel_message_days',
+      'channel_orders',
       'game_app_ids',
       'game_names',
       'game_request_waits',

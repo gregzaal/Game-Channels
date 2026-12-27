@@ -14,6 +14,9 @@ import {
   ChannelType,
   ComponentType,
   DiscordAPIError,
+  MessageFlags,
+  MessageReferenceType,
+  MessageType,
   PermissionsBitField,
   RateLimitError,
   REST,
@@ -41,7 +44,8 @@ import { ids } from '../../ui/ids.js';
 /** A channel or category, as far as games care. */
 export interface ChannelInfo {
   id: string;
-  kind: 'category' | 'text' | 'other';
+  /** `other` is an announcement, forum or media channel. They are listed among the text ones. */
+  kind: 'category' | 'text' | 'other' | 'voice';
   name: string;
   parentId: string | null;
   position: number;
@@ -138,6 +142,8 @@ export interface DiscordActions {
   specialChannels(guildId: string): SpecialChannels | null;
   /** What the bot may do in the server as a whole, or null as above. */
   botPermissions(guildId: string): bigint | null;
+  /** Whether the bot may see a category and change what is in it. False when it isn't there. */
+  canManage(guildId: string, channelId: string): boolean;
 
   // -- Channels -----------------------------------------------------------------------------
 
@@ -254,6 +260,35 @@ export interface DiscordActions {
     channelId: string,
     limit: number,
   ): Promise<Result<{ id: string; authorId: string }[]>>;
+  /** Up to 100 messages from before a message or a moment, newest first. */
+  messagesBefore(
+    guildId: string,
+    channelId: string,
+    before: string,
+  ): Promise<Result<WrittenMessage[]>>;
+}
+
+export interface WrittenMessage {
+  id: string;
+  authorId: string;
+  /** Whether a person wrote it, see {@link isWritten}. */
+  written: boolean;
+}
+
+/**
+ * Whether a person wrote this message here. A forward is a person's too, but mostly a copy of
+ * something from elsewhere. None of this needs the Message Content intent.
+ */
+export function isWritten(
+  m: Pick<APIMessage, 'type' | 'author' | 'webhook_id' | 'flags' | 'message_reference'>,
+): boolean {
+  return (
+    (m.type === MessageType.Default || m.type === MessageType.Reply) &&
+    !m.author.bot &&
+    !m.webhook_id &&
+    ((m.flags ?? 0) & MessageFlags.IsCrosspost) === 0 &&
+    m.message_reference?.type !== MessageReferenceType.Forward
+  );
 }
 
 /** Recognises a message by one of its buttons. Quoted, so that `…:1` isn't found in `…:12`. */
@@ -335,7 +370,9 @@ const kindOf = (type: ChannelType): ChannelInfo['kind'] =>
     ? 'category'
     : type === ChannelType.GuildText
       ? 'text'
-      : 'other';
+      : type === ChannelType.GuildVoice || type === ChannelType.GuildStageVoice
+        ? 'voice'
+        : 'other';
 
 function fromApi(data: AnyChannel): ChannelInfo {
   return {
@@ -581,6 +618,18 @@ export class RestDiscordActions implements DiscordActions {
 
   botPermissions(guildId: string): bigint | null {
     return this.guild(guildId)?.members.me?.permissions.bitfield ?? null;
+  }
+
+  canManage(guildId: string, channelId: string): boolean {
+    const guild = this.guild(guildId);
+    const me = guild?.members.me;
+    const channel = guild?.channels.cache.get(channelId);
+    if (!me || !channel || channel.isThread()) return false;
+    const needed = [
+      PermissionsBitField.Flags.ViewChannel,
+      PermissionsBitField.Flags.ManageChannels,
+    ];
+    return channel.permissionsFor(me).has(needed);
   }
 
   /**
@@ -941,10 +990,24 @@ export class RestDiscordActions implements DiscordActions {
     );
   }
 
+  messagesBefore(
+    _guildId: string,
+    channelId: string,
+    before: string,
+  ): Promise<Result<WrittenMessage[]>> {
+    return attempt(async () =>
+      (await this.messages(channelId, 100, { before })).map((m) => ({
+        id: m.id,
+        authorId: m.author.id,
+        written: isWritten(m),
+      })),
+    );
+  }
+
   private async messages(
     channelId: string,
     limit: number,
-    where: { after?: string } = {},
+    where: { after?: string; before?: string } = {},
   ): Promise<APIMessage[]> {
     return (await this.rest.get(Routes.channelMessages(channelId), {
       query: new URLSearchParams({ limit: String(limit), ...where }),

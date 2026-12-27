@@ -1,3 +1,4 @@
+import type { ChannelOrder } from '@game-channels/core';
 import {
   ACCENT,
   MUTED,
@@ -19,6 +20,7 @@ import {
   type RenderOptions,
 } from '../components.js';
 import { ids } from '../ids.js';
+import { orderCopy } from './order.js';
 import { MAX_TEXT, channel, fitList, mdName, plainName, plural, roleList } from '../text.js';
 import { welcomeLine, type WelcomeState } from './welcomeMessage.js';
 
@@ -49,6 +51,16 @@ export interface SetupSettings {
   /** The server's own text for the top of a channel, or null for the default. */
   introText: string | null;
   welcome: Omit<WelcomeState, 'text'>;
+  channelOrder: ChannelOrder;
+}
+
+/** What is known about the order of channels besides the setting. */
+export interface OrderState {
+  /** False while an admin has yet to start it. */
+  started: boolean;
+  kept: { id: string; name: string }[];
+  /** The category for new games, or null for one that is still to be made. */
+  newGames: { id: string; name: string } | null;
 }
 
 function rulesText(s: SetupSettings): string {
@@ -59,8 +71,22 @@ function rulesText(s: SetupSettings): string {
   return `A question is posted in ${where} ${when}`;
 }
 
+function orderText(by: ChannelOrder, { started, kept }: Pick<OrderState, 'started' | 'kept'>) {
+  if (by === 'hand') return 'By hand. The bot never sorts, and new channels go last.';
+  const name = orderCopy.names[by];
+  if (!started) return `Not sorted yet. Choose **${name}** or another order to see a preview.`;
+  const how = by === 'name' ? name : `${name} first`;
+  const places = kept.length
+    ? ` ${plural(kept.length, 'channel')} ${kept.length === 1 ? 'is' : 'are'} kept in place.`
+    : '';
+  return `${how}, updated once a day.${places}`;
+}
+
 /** The part of /setup that reads the same before and after switching on. */
-function settingsLines(s: SetupSettings): InContainer[] {
+function settingsLines(
+  s: SetupSettings,
+  order: Pick<OrderState, 'started' | 'kept'>,
+): InContainer[] {
   const tracked = s.trackRoleIds.length
     ? `Only people with ${roleList(s.trackRoleIds)} are tracked, and added`
     : 'Added';
@@ -75,6 +101,10 @@ function settingsLines(s: SetupSettings): InContainer[] {
     section(`**New channels**\n${rulesText(s)}`, button(ids.setup.rules(), 'Change')),
     section(`**How people join channels**\n${members}`, button(ids.setup.members(), 'Change')),
     section(`**Archive quiet channels**\n${quiet}`, button(ids.setup.quiet(), 'Change')),
+    section(
+      `**Channel order**\n${orderText(s.channelOrder, order)}`,
+      button(ids.order.change(), 'Change'),
+    ),
     section(
       `**Channel message**\nPosted at the top of each channel. ${s.introText === null ? 'The standard text.' : 'Your own text.'}`,
       button(ids.setup.intro(), 'Change'),
@@ -96,6 +126,7 @@ export interface SetupStartInput {
   links: Links;
   /** Names of permissions the bot lacks. */
   missingPermissions?: string[];
+  newGames?: OrderState['newGames'];
 }
 
 export function setupStartView(input: SetupStartInput, options: RenderOptions = {}): MessageView {
@@ -110,7 +141,11 @@ export function setupStartView(input: SetupStartInput, options: RenderOptions = 
           : '✅ The bot has every permission it needs.',
       ),
       separator(),
-      ...settingsLines(input.settings),
+      ...settingsLines(input.settings, { started: true, kept: [] }),
+      section(
+        `**Category for new games**\n${input.newGames ? channel(input.newGames.id) : 'A new one called Games.'}`,
+        button(ids.order.category(), 'Change'),
+      ),
       separator(),
       row(button(ids.setup.preview(), 'Preview', 'primary'), ...menu(help(input.links), options)),
       text('-# Previewing changes nothing.'),
@@ -130,14 +165,35 @@ export interface SetupPreviewInput {
   /** Being played now, most players first. Only the first 25 are offered. */
   now: (PreviewGame & { players: number })[];
   common: PreviewGame[];
+  /** Channels named after a game, which would get no second one. */
+  existing?: ExistingOption[];
+  /** Lets the bot sort those that are used. */
+  sortToo?: boolean;
 }
+
+export interface ExistingOption {
+  gameId: number;
+  name: string;
+  channelId: string;
+  channelName: string;
+  usable: boolean;
+  role: { id: string; name: string } | null;
+  ticked: boolean;
+}
+
+/** What an option in the list of existing channels stands for. */
+export const existingValue = (c: ExistingOption): string =>
+  [c.gameId, c.channelId, c.role?.id ?? ''].join(':');
 
 const OPTIONS = 25;
 
 export function setupPreviewView(input: SetupPreviewInput): MessageView {
   const now = input.now.slice(0, OPTIONS);
   const common = input.common.slice(0, OPTIONS);
-  const n = [...now, ...common].filter((g) => g.ticked).length;
+  const existing = (input.existing ?? []).filter((c) => c.usable).slice(0, OPTIONS);
+  const others = (input.existing ?? []).filter((c) => !c.usable);
+  const used = existing.filter((c) => c.ticked).length;
+  const n = [...now, ...common, ...existing].filter((g) => g.ticked).length;
   const hit = input.now.some((g) => g.players >= input.threshold);
   const why = hit
     ? `Games with ${input.threshold} people playing right now are ticked, as your rules say.`
@@ -172,13 +228,60 @@ export function setupPreviewView(input: SetupPreviewInput): MessageView {
       select(ids.setup.common(), 'Add common games', common),
     );
   }
+  if (existing.length) {
+    children.push(
+      text(
+        "**Channels you already have**\nThese look like they belong to a game. Tick the ones to use. Only the game's players will see them afterwards, with everyone who wrote there in the last 90 days. The others stay as they are, and their games get no second channel.",
+      ),
+      row(
+        stringSelect(
+          ids.setup.existing(),
+          existing.map((c) => ({
+            value: existingValue(c),
+            label: `#${plainName(c.channelName, 90)}`,
+            description: c.role
+              ? `${plainName(c.name, 40)}, with the role ${plainName(c.role.name, 40)}`
+              : plainName(c.name, 90),
+            default: c.ticked,
+          })),
+          { placeholder: 'Use none of these', min: 0, max: existing.length },
+        ),
+      ),
+    );
+    if (used) {
+      children.push(
+        section(
+          input.sortToo
+            ? 'The bot sorts them with the others.'
+            : 'They keep their place in the list.',
+          button(
+            ids.setup.sortToo(!input.sortToo),
+            input.sortToo ? 'Keep their places' : 'Sort these too',
+          ),
+        ),
+      );
+    }
+  }
+  if (others.length) {
+    const list = fitList(
+      others.map((c) => channel(c.channelId)),
+      300,
+    );
+    children.push(
+      text(`-# Not text channels, so they can't be used and stay as they are: ${list}`),
+    );
+  }
   children.push(
     separator(),
     text('There will also be a **#pick-your-games** channel, where people choose their games.'),
     row(
       button(
         ids.setup.switchOn(),
-        n ? `Create ${plural(n, 'channel')}` : 'Switch on without channels',
+        used
+          ? `Switch on with ${plural(n, 'channel')}`
+          : n
+            ? `Create ${plural(n, 'channel')}`
+            : 'Switch on without channels',
         'success',
       ),
       button(ids.setup.back(), 'Back'),
@@ -237,6 +340,7 @@ export interface DashboardInput {
   /** Active games, in any order. */
   games: DashboardGame[];
   space: SpaceUsage;
+  order: OrderState;
   /** Apps that never get a channel. */
   ignored: string[];
   /** A line about the server's plan, hosted only. */
@@ -292,9 +396,12 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
     `-# ${plural(games.length, 'channel')}.${input.planLine ? ` ${input.planLine}` : ''}`,
   ].join('\n');
 
-  const lines = space.categories
+  const { newGames, kept, started } = input.order;
+  const lines = [`- **New games go in** ${newGames ? channel(newGames.id) : 'a new category'}`];
+  const categories = space.categories
     .slice(0, MAX_CATEGORY_LINES)
     .map((c) => `- **${mdName(c.name).slice(0, 60)}** ${c.games} of 50`);
+  lines.push(...categories);
   if (space.categories.length > MAX_CATEGORY_LINES) {
     lines.push(`- and ${space.categories.length - MAX_CATEGORY_LINES} more categories`);
   }
@@ -304,7 +411,7 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
     '-# New channels go into another category once one is full, only games with 90 players get a role, and new games open as private threads once 480 channels are in use.',
   );
   const spaceText = lines.join('\n');
-  const settings = settingsLines(input.settings);
+  const settings = settingsLines(input.settings, input.order);
   if (input.directoryOff) {
     settings.push(
       section(
@@ -355,7 +462,10 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
       expanded: input.open === 'space',
       components: [
         text(spaceText),
-        ...(input.managing ? [row(button(ids.setup.purge(), 'Old archives'))] : []),
+        row(
+          button(ids.order.category(), 'Category for new games'),
+          ...(input.managing ? [button(ids.setup.purge(), 'Old archives')] : []),
+        ),
       ],
     },
   ];
@@ -371,13 +481,15 @@ export function dashboardView(input: DashboardInput, options: RenderOptions = {}
     container(
       input.paused ? MUTED : ACCENT,
       text(header),
-      separator(),
+      // Without these, everything at once is just within the 40 components Discord allows.
+      ...(input.directoryOff ? [] : [separator()]),
       ...settings,
-      separator(),
+      ...(input.directoryOff ? [] : [separator()]),
       ...fold(folds, options),
       row(
         button(ids.setup.add(), 'Add a game', 'primary'),
         button(ids.setup.pause(!input.paused), input.paused ? 'Resume' : 'Pause'),
+        ...(started && kept.length ? [button(ids.order.kept(), 'Kept in place')] : []),
         ...menu(help(input.links), options),
       ),
     ),

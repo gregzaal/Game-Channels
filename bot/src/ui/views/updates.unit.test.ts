@@ -48,6 +48,7 @@ describe('updates and manage views', () => {
               members: n,
               week: n,
               matchNames: list(n || 1, longName),
+              place: n % 2 ? 'kept' : 'sorted',
               ...(n > 90 ? { roleId: snowflake(2) } : {}),
             },
             launcherOf: { name: HOSTILE },

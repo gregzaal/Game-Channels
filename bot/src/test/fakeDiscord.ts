@@ -16,6 +16,7 @@ import {
   type RoleInfo,
   type SpecialChannels,
   type ThreadInfo,
+  type WrittenMessage,
 } from '../features/games/discordActions.js';
 
 export { FakeGuild };
@@ -23,7 +24,7 @@ export { FakeGuild };
 /** What goes wrong with a call. `after`: Discord did it, and the answer was lost. */
 export type Fault = { when: 'before' | 'after'; error: Error };
 
-const refuse = (code: number, status: number, message: string): DiscordAPIError =>
+export const refuse = (code: number, status: number, message: string): DiscordAPIError =>
   new DiscordAPIError(
     message === 'CHANNEL_PARENT_MAX_CHANNELS'
       ? {
@@ -55,7 +56,24 @@ export class FakeDiscord implements DiscordActions {
   /** Set to answer from an old cache. */
   frozen: ChannelInfo[] | undefined;
 
+  /**
+   * While true, the cache doesn't follow the bot's own new order. {@link arrive} brings the
+   * updates, one for each channel.
+   */
+  late = false;
+  private readonly old = new Map<string, number>();
+
   constructor(readonly guild: FakeGuild) {}
+
+  /** The updates about these channels arrive, or all that are missing. */
+  arrive(ids: readonly string[] = [...this.old.keys()]): void {
+    const known = ids.filter((id) => this.old.delete(id));
+    if (known.length > 0) this.guild.onChange(known);
+  }
+
+  get missing(): string[] {
+    return [...this.old.keys()];
+  }
 
   get botId(): string {
     return this.guild.botId;
@@ -73,7 +91,8 @@ export class FakeDiscord implements DiscordActions {
 
   cachedChannels(): ChannelInfo[] | null {
     if (!this.available) return null;
-    return this.frozen ? structuredClone(this.frozen) : this.snapshot();
+    if (this.frozen) return structuredClone(this.frozen);
+    return this.snapshot().map((c) => ({ ...c, position: this.old.get(c.id) ?? c.position }));
   }
 
   cachedChannel(_guildId: string, channelId: string | null): ChannelInfo | undefined {
@@ -116,6 +135,17 @@ export class FakeDiscord implements DiscordActions {
     publicUpdates: null,
     safetyAlerts: null,
   };
+
+  /** Categories that deny the bot Manage Channels. */
+  readonly unmanageable = new Set<string>();
+  canManage(_: string, channelId: string): boolean {
+    return (
+      this.available &&
+      this.guild.channels.has(channelId) &&
+      this.guild.botSees(channelId) &&
+      !this.unmanageable.has(channelId)
+    );
+  }
 
   specialChannels(): SpecialChannels | null {
     return this.available ? this.special : null;
@@ -181,9 +211,21 @@ export class FakeDiscord implements DiscordActions {
     positions: readonly { id: string; position: number }[],
     reason: string,
   ): Promise<Result> {
-    return this.call('setPositions', [guildId, positions, reason], () =>
-      this.guild.setPositions(positions),
-    );
+    return this.call('setPositions', [guildId, positions, reason], () => {
+      const before = new Map([...this.guild.channels].map(([id, c]) => [id, c.position]));
+      const { onChange } = this.guild;
+      if (this.late) this.guild.onChange = () => undefined;
+      try {
+        this.guild.setPositions(positions);
+      } finally {
+        this.guild.onChange = onChange;
+      }
+      for (const { id } of this.late ? positions : []) {
+        const was = this.old.get(id) ?? before.get(id)!;
+        if (was === this.guild.channel(id).position) this.old.delete(id);
+        else this.old.set(id, was);
+      }
+    });
   }
 
   listRoles(guildId: string): Promise<Result<RoleInfo[]>> {
@@ -386,6 +428,16 @@ export class FakeDiscord implements DiscordActions {
         .reach(id)
         .messages.slice(0, limit)
         .map((m) => ({ id: m.id, authorId: m.authorId })),
+    );
+  }
+
+  messagesBefore(guildId: string, id: string, before: string): Promise<Result<WrittenMessage[]>> {
+    return this.call('messagesBefore', [guildId, id, before], () =>
+      this.guild
+        .reach(id)
+        .messages.filter((m) => BigInt(m.id) < BigInt(before))
+        .slice(0, 100)
+        .map((m) => ({ id: m.id, authorId: m.authorId, written: m.written ?? false })),
     );
   }
 

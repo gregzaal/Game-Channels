@@ -19,18 +19,13 @@ export interface CategoryState {
   channels: number;
 }
 
-export interface PlacedGame {
-  guildGameId: number;
-  /** The category of this kind it is in now, or null when it is in none of them. */
-  ordinal: number | null;
-  /** Channels a person placed count towards the 50 and never move. */
-  placedBy: PlacedBy;
-}
-
 export type CategoryStep =
   | { kind: 'create_category'; ordinal: number; name: string }
-  /** Sets the parent. The channel goes last in it. */
-  | { kind: 'move_channel'; guildGameId: number; toOrdinal: number }
+  /**
+   * Sets the parent. The channel goes last in it, or, when it goes from one of the bot's
+   * categories to another to be sorted, wherever Discord puts it for the moment.
+   */
+  | { kind: 'move_channel'; guildGameId: number; toOrdinal: number; between?: boolean }
   /** Puts the bot's categories one after the other. What is in them stays as it is. */
   | { kind: 'sort' }
   | { kind: 'delete_category'; ordinal: number };
@@ -77,18 +72,34 @@ export function planPlacement(input: {
 }
 
 /**
- * The next channel that is in none of the categories, or null: a person deleted its category.
- * Place it with {@link planPlacement}, then ask again.
+ * Whether a channel has to go back in one of these categories. A category that isn't the bot's
+ * is as good as any: a person chose it, or it was the bot's until another one was chosen for
+ * new games. Place it with {@link planPlacement}.
  */
-export function nextMisplaced(
-  categories: readonly CategoryState[],
-  games: readonly PlacedGame[],
-): PlacedGame | null {
-  const ordinals = new Set(categories.map((c) => c.ordinal));
-  return (
-    games.find((g) => g.placedBy === 'bot' && (g.ordinal === null || !ordinals.has(g.ordinal))) ??
-    null
-  );
+export function isMisplaced(
+  game: {
+    placedBy: PlacedBy;
+    /** The category it is in, and the one it was in when somebody last looked. */
+    parentId: string | null;
+    savedParentId: string | null;
+  },
+  known: {
+    /** Of the kind it belongs in. */
+    ours: ReadonlySet<string>;
+    archives: ReadonlySet<string>;
+    /** Every category in the server. */
+    all: ReadonlySet<string>;
+    isArchive: boolean;
+  },
+): boolean {
+  const { placedBy, parentId, savedParentId } = game;
+  const byBot = placedBy === 'bot';
+  if (parentId !== null) {
+    // An archive goes to the others, and what is back has no place among them.
+    return byBot && (known.isArchive ? !known.ours.has(parentId) : known.archives.has(parentId));
+  }
+  // Deleting a category moves its channels out of it, and nobody chose that for them.
+  return savedParentId === null ? byBot : !known.all.has(savedParentId);
 }
 
 /**

@@ -13,6 +13,7 @@ import { INVITE_PERMISSIONS } from '../../discord/permissions.js';
 import {
   failureOf,
   findLost,
+  isWritten,
   missingEssentials,
   RestDiscordActions,
   type ChannelInfo,
@@ -51,6 +52,24 @@ describe('failureOf', () => {
   it('leaves outages and other errors to be thrown', () => {
     expect(failureOf(refusal(0, 503))).toBeUndefined();
     expect(failureOf(new Error('socket'))).toBeUndefined();
+  });
+});
+
+describe('isWritten', () => {
+  const person = { type: 0, author: { bot: false }, flags: 0 };
+  it.each([
+    ['a message', {}, true],
+    ['a reply', { type: 19 }, true],
+    ['a message with a silent flag', { flags: 1 << 12 }, true],
+    ['a bot', { author: { bot: true } }, false],
+    ['a webhook', { webhook_id: '1' }, false],
+    ['a followed channel', { flags: 1 << 1 }, false],
+    ['a forward', { message_reference: { type: 1 } }, false],
+    ['the answer to a command', { type: 20 }, false],
+    ['someone joining', { type: 7 }, false],
+    ['a pin', { type: 6 }, false],
+  ])('looks at %s', (_, change, expected) => {
+    expect(isWritten({ ...person, ...change } as never)).toBe(expected);
   });
 });
 

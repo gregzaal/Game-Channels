@@ -375,7 +375,7 @@ describe('ways into a game', () => {
       });
       expect(celeste).toMatchObject({ archived: true, locked: true });
       expect(JSON.stringify(celeste!.messages[0]!.body)).toContain(world.channel('celeste').id);
-      expect(updates()[0]).toContain('has its own channel now');
+      expect(updates().join()).toContain('has its own channel now');
       // Nobody is taken out of the old one, which would leave a line for each.
       expect(celeste!.lines).toHaveLength(5);
       expect([...rust!.members].sort()).toEqual(players);

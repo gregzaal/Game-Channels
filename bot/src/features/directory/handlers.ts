@@ -74,6 +74,7 @@ export async function loadMyGames(
   return myGamesView({
     games: [...mine.games].sort(byName),
     left: [...mine.left].sort(byName),
+    open: mine.open ?? [],
     autoAdd: mine.autoAdd,
     privacyUrl: deps.privacyUrl,
     now: new Date(deps.now?.() ?? Date.now()),

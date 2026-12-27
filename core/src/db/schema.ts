@@ -4,6 +4,7 @@ import {
   boolean,
   check,
   date,
+  doublePrecision,
   index,
   integer,
   jsonb,
@@ -49,6 +50,9 @@ const UPDATE_KINDS = [
   'space',
   'delete_notice',
   'problem',
+  'moved',
+  'sorting_offer',
+  'existing_channel',
 ] as const;
 const UPDATE_STATES = ['open', 'accepted', 'dismissed', 'undone', 'expired', 'info'] as const;
 const REQUEST_STATES = ['open', 'refused', 'added', 'told'] as const;
@@ -65,6 +69,7 @@ const OPERATION_KINDS = [
   'delete',
   'delete_archived',
   'switch_on',
+  'open_channel',
 ] as const;
 const OPERATION_STATES = ['running', 'done', 'failed', 'cancelled'] as const;
 const GUILD_RESOURCE_KINDS = [
@@ -285,11 +290,18 @@ export const guildGames = pgTable(
      * For a channel that a person made: the roles and bots that saw it until the bot made it
      * private, so that an admin can be told, or it can be undone.
      */
-    hiddenFrom: jsonb('hidden_from').$type<{ roles: string[]; bots: string[] }>(),
+    hiddenFrom: jsonb('hidden_from').$type<{
+      roles: string[];
+      bots: string[];
+      /** What `@everyone` had, as bit fields. Null for no entry, missing from before it was kept. */
+      everyone?: { allow: string; deny: string } | null;
+    }>(),
     /** The message at the top of its channel or thread. Null when it isn't known or was deleted. */
     introMessageId: text('intro_message_id'),
     /** A hash of what that message was last made to say. Another one means it is out of date. */
     introHash: text('intro_hash'),
+    /** How active it is, for the order of channels. Only follows a clear change. */
+    sortScore: doublePrecision('sort_score'),
   },
   (t) => [
     index('guild_games_guild_state_idx').on(t.guildId, t.state),
@@ -318,6 +330,8 @@ export const guildGameMatches = pgTable(
       onDelete: 'cascade',
     }),
     disposition: text('disposition', { enum: MATCH_DISPOSITIONS }).notNull(),
+    /** An open channel of the server's own that is for this game, so it gets no other. */
+    openChannelId: text('open_channel_id'),
   },
   (t) => [
     primaryKey({ columns: [t.guildId, t.gameId] }),
@@ -327,6 +341,60 @@ export const guildGameMatches = pgTable(
       'guild_game_matches_target',
       sql`(${t.disposition} = 'match') = (${t.guildGameId} IS NOT NULL)`,
     ),
+  ],
+);
+
+/**
+ * The order of the channels in one category with games in it, as last seen, and which of them
+ * keep their place. Shapes: `domain/channelOrder.ts`.
+ */
+export const channelOrders = pgTable(
+  'channel_orders',
+  {
+    guildId: text('guild_id')
+      .notNull()
+      .references(() => guilds.guildId, { onDelete: 'cascade' }),
+    categoryId: text('category_id').notNull(),
+    /** Channel id to position. */
+    known: jsonb('known').notNull(),
+    /** False once an admin switched sorting off for this category. */
+    sorted: boolean('sorted').notNull().default(true),
+    /** A change that was sent, or was about to be. */
+    pending: jsonb('pending'),
+    /** Channels with a fixed place, in order. */
+    pins: jsonb('pins')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** Channels a person moved here from another category, until a card says so. */
+    arrivals: jsonb('arrivals')
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    lastPinnedAt: timestamp('last_pinned_at', { withTimezone: true }),
+    /** Days in a row on which Discord refused the new order. */
+    refusals: integer('refusals').notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.guildId, t.categoryId] })],
+);
+
+/**
+ * How many people wrote in a game's channel on a day, counted up to 3, and not who. Rows are
+ * deleted after 28 days.
+ */
+export const channelMessageDays = pgTable(
+  'channel_message_days',
+  {
+    guildId: text('guild_id')
+      .notNull()
+      .references(() => guilds.guildId, { onDelete: 'cascade' }),
+    guildGameId: bigint('guild_game_id', { mode: 'number' })
+      .notNull()
+      .references(() => guildGames.id, { onDelete: 'cascade' }),
+    day: date('day', { mode: 'string' }).notNull(),
+    writers: smallint('writers').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.guildGameId, t.day] }),
+    index('channel_message_days_guild_idx').on(t.guildId),
   ],
 );
 

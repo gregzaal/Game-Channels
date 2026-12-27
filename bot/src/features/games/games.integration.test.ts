@@ -279,8 +279,10 @@ describe('games', () => {
       await world.games.settled();
       expect(world.texts()).toHaveLength(4);
       expect(cards()).toHaveLength(1);
-      // Each was made after the one before it, so no channel had to be moved.
-      expect(world.discord.calls('setPositions')).toEqual([]);
+      // A new server is sorted from the start, once for all of them.
+      expect(world.discord.calls('setPositions')).toHaveLength(1);
+      const [first] = world.discord.calls('setPositions')[0]![1] as { id: string }[];
+      expect(first!.id).toBe(world.channel('factorio').id);
     });
 
     it('lets a member act between any two steps', async () => {

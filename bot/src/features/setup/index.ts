@@ -12,7 +12,6 @@ import {
   PermissionFlagsBits,
   SlashCommandBuilder,
   type ButtonInteraction,
-  type Message,
   type ModalBuilder,
   type ModalSubmitInteraction,
 } from 'discord.js';
@@ -31,7 +30,12 @@ import { introModal, parseIntro } from '../../ui/modals/intro.js';
 import { membersModal, parseMembers } from '../../ui/modals/members.js';
 import { parseQuiet, quietModal } from '../../ui/modals/quiet.js';
 import { parseRules, rulesModal } from '../../ui/modals/rules.js';
-import type { Parsed, SubmittedFields } from '../../ui/modals/shared.js';
+import {
+  OUT_OF_DATE,
+  snowflake,
+  type Parsed,
+  type SubmittedFields,
+} from '../../ui/modals/shared.js';
 import { parseWelcome, welcomeModal } from '../../ui/modals/welcome.js';
 import {
   setupPreviewView,
@@ -41,10 +45,12 @@ import {
 import { problemView } from '../../ui/views/updates.js';
 import { welcomeCardView } from '../../ui/views/welcomeMessage.js';
 import type { Detector } from '../detection/index.js';
-import type { GamesService } from '../games/service.js';
+import type { ExistingChannel } from '../games/existing.js';
+import type { GamesService, SwitchOnChannel } from '../games/service.js';
 import { ADD_GAME_RULE, SETUP_RULE, WELCOME_RULE, type CardPermissions } from '../manage/index.js';
 import { guardAll } from '../manage/shared.js';
 import { addGameParts, type AddGameDeps } from './addGame.js';
+import { eachComponent, type Shown } from './shown.js';
 import { setupHome, type DashboardDeps } from './dashboard.js';
 
 export interface SetupDeps extends DashboardDeps, AddGameDeps {
@@ -56,6 +62,13 @@ export interface SetupDeps extends DashboardDeps, AddGameDeps {
   games: Pick<GamesService, 'switchOn' | 'setPaused' | 'updateIntroductions'> & {
     /** Does nothing if it isn't off. */
     bringBackDirectory(guildId: string): Promise<void>;
+    /** Channels named after some of these games, the most recently used first. */
+    existingChannels(
+      guildId: string,
+      games: ReadonlyMap<number, string>,
+    ): Promise<ExistingChannel[]>;
+    /** Cards about such channels that couldn't be posted. */
+    unpostedExisting(guildId: string): Promise<MessageView[]>;
   } & DashboardDeps['games'] &
     AddGameDeps['games'];
   /** Who may press a button that everyone can see, such as "Set up" on the greeting. */
@@ -106,7 +119,12 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
     return welcomeCardView({ welcome, userId: interaction.user.id });
   };
 
-  const preview = async (guildId: string, key: string, chosen: Set<number> | null) => {
+  const preview = async (
+    guildId: string,
+    key: string,
+    chosen: Set<number> | null,
+    { uses, sortToo }: { uses: ReadonlySet<number>; sortToo: boolean },
+  ) => {
     if (!deps.presence.isSynced(guildId)) {
       throw new UserFacingError('Still reading who is playing what here. Try again in a minute.');
     }
@@ -127,10 +145,58 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
       tracking: { kind: 'everyone' },
       chosen,
     });
+    const listed = [...plan.playing, ...plan.common];
+    const existing = await deps.games.existingChannels(
+      guildId,
+      new Map(listed.map((g) => [g.gameId, g.name])),
+    );
+    const has = new Set(existing.map((c) => c.gameId));
+    const offered = <G extends { gameId: number }>(games: readonly G[]) =>
+      games
+        .filter((g) => !has.has(g.gameId))
+        .map(({ gameId, ...rest }) => ({ id: gameId, ...rest }));
     const shown: SetupPreviewInput = {
       threshold,
-      now: plan.playing.map(({ gameId, ...rest }) => ({ id: gameId, ...rest })),
-      common: plan.common.map(({ gameId, ...rest }) => ({ id: gameId, ...rest })),
+      now: offered(plan.playing),
+      common: offered(plan.common),
+      existing: existing.map((c) => ({ ...c, ticked: uses.has(c.gameId) })),
+      sortToo,
+    };
+    remember(key, { chosen, shown });
+    return setupPreviewView(shown);
+  };
+
+  /** The preview after one change. Everything else is as the message shows it. */
+  const reshow = async (
+    guildId: string,
+    key: string,
+    shownIn: Shown,
+    change: { now?: string[]; common?: string[]; existing?: string[]; sortToo?: boolean },
+  ): Promise<MessageView> => {
+    const ticked = tickedIn(shownIn);
+    for (const which of ['now', 'common'] as const) {
+      const values = change[which];
+      if (values) ticked.set(ids.setup[which](), new Set(values.map(Number)));
+    }
+    const chosen = new Set([...ticked.values()].flatMap((games) => [...games]));
+    const before = existingIn(shownIn);
+    const sortToo = change.sortToo ?? before.sortToo;
+    const uses = new Set(
+      change.existing?.map((v) => readExisting(v).gameId) ??
+        before.existing.filter((c) => c.use).map((c) => c.gameId),
+    );
+    const session = sessions.get(key);
+    if (!session) return preview(guildId, key, chosen, { uses, sortToo });
+    // The same list as before: a game must not vanish because someone just closed it.
+    const tick = <G extends { id: number }>(games: G[]) =>
+      games.map((g) => ({ ...g, ticked: chosen.has(g.id) }));
+    const { threshold, now, common, existing = [] } = session.shown;
+    const shown: SetupPreviewInput = {
+      threshold,
+      now: tick(now),
+      common: tick(common),
+      existing: existing.map((c) => ({ ...c, ticked: uses.has(c.gameId) })),
+      sortToo,
     };
     remember(key, { chosen, shown });
     return setupPreviewView(shown);
@@ -162,6 +228,8 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
     const { problems } = await deps.games.status(guildId);
     for (const problem of problems.slice(0, MAX_PROBLEMS))
       await respond.reply(problemView(problem));
+    const channels = await deps.games.unpostedExisting(guildId);
+    for (const view of channels.slice(0, MAX_PROBLEMS)) await respond.reply(view);
   };
 
   const setup: Feature = {
@@ -204,7 +272,21 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
           preview: {
             run: async ({ interaction, guildId, respond }) => {
               const key = keyOf(guildId, interaction);
-              await respond.update(await preview(guildId, key, sessions.get(key)?.chosen ?? null));
+              const session = sessions.get(key);
+              const used = session?.shown.existing?.filter((c) => c.ticked) ?? [];
+              await respond.update(
+                await preview(guildId, key, session?.chosen ?? null, {
+                  uses: new Set(used.map((c) => c.gameId)),
+                  sortToo: session?.shown.sortToo ?? false,
+                }),
+              );
+            },
+          },
+          'sort-too': {
+            run: async ({ interaction, guildId, args, respond }) => {
+              const key = keyOf(guildId, interaction);
+              const sortToo = args[0] === 'on';
+              await respond.update(await reshow(guildId, key, interaction.message, { sortToo }));
             },
           },
           on: {
@@ -222,6 +304,7 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
                 guildId,
                 // From the message, so that what is created is what the admin sees.
                 catalogueIds: [...tickedIn(interaction.message)].flatMap(([, games]) => [...games]),
+                ...existingIn(interaction.message),
                 onProgress: (now) => void show(now),
               });
               sessions.delete(keyOf(guildId, interaction));
@@ -249,23 +332,13 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
     selects: guardAll(
       deps,
       Object.fromEntries(
-        (['now', 'common'] as const).map((which) => [
+        (['now', 'common', 'existing'] as const).map((which) => [
           which,
           {
             run: async ({ interaction, guildId, respond }) => {
               const key = keyOf(guildId, interaction);
-              const ticked = tickedIn(interaction.message);
-              ticked.set(ids.setup[which](), new Set(interaction.values.map(Number)));
-              const chosen = new Set([...ticked.values()].flatMap((games) => [...games]));
-              const session = sessions.get(key);
-              if (!session) return respond.update(await preview(guildId, key, chosen));
-              // The same list as before: a game must not vanish because someone just closed it.
-              const tick = <G extends { id: number }>(games: G[]) =>
-                games.map((g) => ({ ...g, ticked: chosen.has(g.id) }));
-              const { threshold, now, common } = session.shown;
-              const shown = { threshold, now: tick(now), common: tick(common) };
-              remember(key, { chosen, shown });
-              await respond.update(setupPreviewView(shown));
+              const change = { [which]: interaction.values };
+              await respond.update(await reshow(guildId, key, interaction.message, change));
             },
           } satisfies NonNullable<Feature['selects']>[string],
         ]),
@@ -313,25 +386,39 @@ export function setupFeatures(deps: SetupDeps): { setup: Feature; welcome: Featu
 
 const optionSchema = z.object({ value: z.coerce.number().int(), default: z.boolean().optional() });
 
-type Shown = Pick<Message, 'components'>;
-
-/** Calls `visit` with every component of a message, at any depth. */
-function eachComponent(message: Shown, visit: (node: object) => void): void {
-  const walk = (node: unknown): void => {
-    if (typeof node !== 'object' || node === null) return;
-    visit(node);
-    if ('components' in node && Array.isArray(node.components)) node.components.forEach(walk);
-    if ('accessory' in node) walk(node.accessory);
-  };
-  for (const component of message.components) walk(component.toJSON());
-}
-
 function hasComponent(message: Shown, customId: string): boolean {
   let found = false;
   eachComponent(message, (node) => {
     if ('custom_id' in node && node.custom_id === customId) found = true;
   });
   return found;
+}
+
+const existingSchema = z.tuple([z.coerce.number().int().positive(), snowflake, z.string()]);
+
+/** What `existingValue` made. */
+function readExisting(value: string): Omit<SwitchOnChannel, 'use'> {
+  const parsed = existingSchema.safeParse(value.split(':'));
+  if (!parsed.success) throw new UserFacingError(OUT_OF_DATE);
+  const [gameId, channelId, roleId] = parsed.data;
+  return { gameId, channelId, roleId: roleId || null };
+}
+
+const textOptionSchema = z.object({ value: z.string(), default: z.boolean().optional() });
+
+/** The channels in a preview message that exist already, and what is to become of them. */
+export function existingIn(message: Shown): { existing: SwitchOnChannel[]; sortToo: boolean } {
+  let existing: SwitchOnChannel[] = [];
+  let sortToo = false;
+  eachComponent(message, (node) => {
+    if (!('custom_id' in node)) return;
+    // The button offers the other way.
+    if (node.custom_id === ids.setup.sortToo(false)) sortToo = true;
+    if (node.custom_id !== ids.setup.existing() || !('options' in node)) return;
+    const options = z.array(textOptionSchema).parse(node.options);
+    existing = options.map((o) => ({ ...readExisting(o.value), use: o.default ?? false }));
+  });
+  return { existing, sortToo };
 }
 
 /** The games ticked in a preview message, per select. */

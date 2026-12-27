@@ -4,13 +4,15 @@ import type { MessageView } from '../../ui/components.js';
 import { dashboardView, setupStartView, type Links } from '../../ui/views/setup.js';
 import { ServerUnavailableError } from '../games/placement.js';
 import type { GamesService } from '../games/service.js';
+import type { OrderService } from '../order/index.js';
 
 export interface DashboardDeps {
   settings: GuildSettingsReader;
-  games: Pick<GamesService, 'status' | 'games' | 'space'> & {
-    /** Whether an admin chose to do without the channel people pick their games in. */
-    isDirectoryOff(guildId: string): Promise<boolean>;
-  };
+  games: Pick<GamesService, 'status' | 'games' | 'space'> &
+    Pick<OrderService, 'orderInfo' | 'categoryForNewGames'> & {
+      /** Whether an admin chose to do without the channel people pick their games in. */
+      isDirectoryOff(guildId: string): Promise<boolean>;
+    };
   /** Names of what the server decided never gets a channel. */
   ignored: (guildId: string) => Promise<string[]>;
   links: Links;
@@ -30,10 +32,14 @@ export async function setupHome(
   const settings = parseGuildSettings((await deps.settings.ensure(guildId)).settings);
   const options = { plain: (await deps.plain?.()) ?? false };
   const { state, missingPermissions, creating, unpostedRequests } = await games.status(guildId);
-  if (state === 'new') return setupStartView({ settings, links, missingPermissions }, options);
+  const newGames = await games.categoryForNewGames(guildId);
+  if (state === 'new') {
+    return setupStartView({ settings, links, missingPermissions, newGames }, options);
+  }
 
-  const [active, ignored, directoryOff, space] = await Promise.all([
+  const [active, order, ignored, directoryOff, space] = await Promise.all([
     games.games(guildId),
+    games.orderInfo(guildId),
     deps.ignored(guildId),
     games.isDirectoryOff(guildId),
     games.space(guildId).catch((err: unknown) => {
@@ -52,6 +58,7 @@ export async function setupHome(
         channelId === null ? [] : [{ ...game, channelId }],
       ),
       space,
+      order: { started: order.started, kept: order.kept, newGames },
       ignored,
       missingPermissions,
       creating,

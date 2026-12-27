@@ -1,8 +1,8 @@
 import {
   ARCHIVE_CATEGORY_NAME,
   GAMES_CATEGORY_NAME,
+  isMisplaced,
   lastPosition,
-  nextMisplaced,
   orderCategories,
   OVERWRITE_MEMBER,
   PERMISSIONS,
@@ -13,12 +13,12 @@ import {
   type CategoryStep,
   type GuildResourceRow,
   type Overwrite,
-  type PlacedGame,
   type PlacementPlan,
   type PositionedChannel,
 } from '@game-channels/core';
 import type { GamesContext } from './context.js';
 import { findLost, type ChannelInfo, type Result } from './discordActions.js';
+import type { Sorting } from './sorting.js';
 
 /** The games whose channels belong in each kind of category. */
 const AREAS = {
@@ -40,7 +40,10 @@ export interface Layout {
   channels: ChannelInfo[];
   resources: GuildResourceRow[];
   categories: CategoryState[];
-  games: PlacedGame[];
+  /** What the next category is named after. */
+  baseName: string;
+  /** Games that have to go back in one of these categories. */
+  misplaced: number[];
 }
 
 const DONE: Result = { ok: true, value: undefined };
@@ -66,6 +69,8 @@ export class Placement {
   constructor(
     private readonly ctx: GamesContext,
     readonly kind: CategoryKind = 'games_category',
+    /** The archive has none, and keeps the order in which channels came. */
+    private readonly sorting?: Pick<Sorting, 'place' | 'keep'>,
   ) {
     this.baseName = AREAS[kind].name;
   }
@@ -102,33 +107,43 @@ export class Placement {
       kept.push(row);
     }
 
-    const ordinals = new Map(kept.map((r) => [r.discordId, r.ordinal]));
+    const isArchive = this.kind === 'archive_category';
+    const ours = new Set(kept.map((r) => r.discordId));
+    const archives = isArchive
+      ? ours
+      : new Set((await resources.list(guildId, 'archive_category')).map((r) => r.discordId));
+    const all = new Set(channels.flatMap((c) => (c.kind === 'category' ? c.id : [])));
     const parents = new Map(channels.map((c) => [c.id, c.parentId]));
+    // One that a person named, or that was theirs from the start.
+    const [first] = orderCategories(kept);
+    const theirs =
+      first && !first.managed && !isArchive
+        ? channels.find((c) => c.id === first.discordId && !c.hidden)?.name
+        : undefined;
     return {
       channels,
       resources: kept,
+      // Room for a number after it.
+      baseName: theirs?.slice(0, 95) ?? this.baseName,
       categories: kept.map((r) => ({
         ordinal: r.ordinal,
         managed: r.managed,
         channels: channels.filter((c) => c.parentId === r.discordId).length,
       })),
-      games: (await games.list(guildId, AREAS[this.kind].states)).flatMap((g) => {
+      misplaced: (await games.list(guildId, AREAS[this.kind].states)).flatMap((g) => {
         const parentId = g.channelId ? parents.get(g.channelId) : undefined;
         if (parentId === undefined) return [];
-        return {
-          guildGameId: g.id,
-          ordinal: (parentId === null ? undefined : ordinals.get(parentId)) ?? null,
-          placedBy: g.placedBy,
-        };
+        const place = { placedBy: g.placedBy, parentId, savedParentId: g.parentId };
+        return isMisplaced(place, { ours, archives, all, isArchive }) ? [g.id] : [];
       }),
     };
   }
 
   /** Where a channel should go, and what has to happen first. */
-  async plan({ categories, channels }: Layout): Promise<PlacedPlan> {
+  async plan({ categories, channels, baseName }: Layout): Promise<PlacedPlan> {
     const { hold, limits } = await this.ctx.policy();
     const plan = planPlacement({
-      baseName: this.baseName,
+      baseName,
       categories,
       capacity: limits.categorySize,
     });
@@ -155,10 +170,9 @@ export class Placement {
     }
   }
 
-  /** Whether a channel the bot placed is in none of its categories. */
+  /** Whether a channel has to go back in one of the categories. */
   async isUntidy(guildId: string): Promise<boolean> {
-    const { categories, games } = await this.read(guildId);
-    return nextMisplaced(categories, games) !== null;
+    return (await this.read(guildId)).misplaced.length > 0;
   }
 
   async categoryId(guildId: string, ordinal: number): Promise<string | undefined> {
@@ -184,7 +198,7 @@ export class Placement {
       case 'create_category':
         return this.create(guildId, step, since, again);
       case 'move_channel':
-        return this.move(guildId, step.guildGameId, step.toOrdinal);
+        return this.move(guildId, step);
       case 'delete_category': {
         const id = await this.categoryId(guildId, step.ordinal);
         if (!id) return DONE;
@@ -248,19 +262,30 @@ export class Placement {
     return [{ id, type: OVERWRITE_MEMBER, allow: PERMISSIONS.viewChannel, deny: 0n }];
   }
 
-  private async move(guildId: string, gameId: number, toOrdinal: number): Promise<Result> {
+  private async move(
+    guildId: string,
+    step: Extract<CategoryStep, { kind: 'move_channel' }>,
+  ): Promise<Result> {
     const { discord, games } = this.ctx.deps;
+    const { guildGameId: gameId, toOrdinal, between = false } = step;
     const game = await games.get(guildId, gameId);
     const parentId = await this.categoryId(guildId, toOrdinal);
-    if (!game?.channelId || game.placedBy === 'person' || !parentId) return DONE;
+    if (!game?.channelId || !parentId) return DONE;
     const channel = discord.cachedChannel(guildId, game.channelId);
+    const now = channel?.parentId ?? null;
+    // Someone has put it elsewhere since this was planned.
+    if (between && now !== parentId && now !== game.parentId) return DONE;
+    // All that move between the bot's categories are sorted together afterwards.
+    const place = (): Promise<Result> =>
+      between ? Promise.resolve(DONE) : this.place(guildId, game.channelId!);
     // Saved first, so that stopping in between never looks like a person's move.
     await games.update(gameId, { parentId });
-    if (channel?.parentId === parentId) return this.placeLast(guildId, game.channelId);
-    const result = await discord.editChannel(guildId, game.channelId, { parentId }, FULL);
-    if (result.ok) return this.placeLast(guildId, game.channelId);
+    if (now === parentId) return place();
+    const reason = between ? 'Sorted by activity' : FULL;
+    const result = await discord.editChannel(guildId, game.channelId, { parentId }, reason);
+    if (result.ok) return place();
     if (result.failure.kind === 'missing') return DONE;
-    await games.update(gameId, { parentId: channel?.parentId ?? null });
+    await games.update(gameId, { parentId: now });
     // Someone filled it meanwhile. The channel stays where it is and is placed again later.
     return result.failure.kind === 'limit' ? DONE : result;
   }
@@ -279,13 +304,22 @@ export class Placement {
     return unlessGone(await discord.setPositions(guildId, positions, FULL));
   }
 
-  /** Puts a channel last in its category, and moves no other. Doing it twice changes nothing. */
-  async placeLast(guildId: string, channelId: string): Promise<Result> {
+  /**
+   * Puts a channel that is new in its category where it belongs, which is the end unless
+   * channels are sorted there. Doing it twice changes nothing.
+   */
+  async place(guildId: string, channelId: string): Promise<Result> {
+    if (this.sorting) return this.sorting.place(guildId, channelId);
     const position = lastPosition(this.positioned(guildId), channelId);
     if (position === null) return DONE;
     const { discord } = this.ctx.deps;
     const reason = 'New channels go last';
     return unlessGone(await discord.setPositions(guildId, [{ id: channelId, position }], reason));
+  }
+
+  /** Leaves a channel where it is, also when the others are sorted. */
+  async keep(guildId: string, channelId: string): Promise<void> {
+    await this.sorting?.keep(guildId, [channelId]);
   }
 
   private positioned(guildId: string): PositionedChannel[] {

@@ -17,6 +17,10 @@ export interface GameDetail {
   members: number;
   week: number;
   matchNames: string[];
+  /** Its place in the category. Null where the bot doesn't sort. */
+  place: 'kept' | 'sorted' | null;
+  /** It was the server's before, and can be made as open as it was. */
+  canReopen: boolean;
   /** Set when this game looks like a launcher for one that already has a channel. */
   launcherOf?: { name: string };
 }
@@ -56,6 +60,10 @@ export interface ManageService extends Pick<GamesService, 'resolveRemoved'> {
     | { result: 'no_room'; into: GameRef; people: number; room: number }
     | Unknown
   >;
+  /** Keeps its channel where it is in the category, or sorts it again. False when it is gone. */
+  placeKept(guildId: string, gameId: number, kept: boolean): Promise<boolean>;
+  /** Gives a channel back as it was. Null when that isn't possible. */
+  reopen(guildId: string, gameId: number): Promise<{ channelId: string } | null>;
   archive(guildId: string, gameId: number, byUserId: string): Promise<Done>;
   restore(guildId: string, gameId: number, byUserId: string): Promise<Done>;
   ignore(guildId: string, gameId: number, byUserId: string): Promise<Done>;

@@ -21,6 +21,7 @@ describe('parseGuildSettings', () => {
       introText: null,
       welcome: { enabled: false, ping: false, text: DEFAULT_WELCOME_TEXT, roleIds: [] },
       updatesChannelId: null,
+      channelOrder: 'active',
       quietDays: 60,
       deleteArchivedAfterDays: null,
       deleteArchivedSetAt: null,

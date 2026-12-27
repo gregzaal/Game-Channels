@@ -77,6 +77,9 @@ export const UPDATE_KINDS = [
   'space',
   'delete_notice',
   'problem',
+  'moved',
+  'sorting_offer',
+  'existing_channel',
 ] as const;
 export type UpdateKind = (typeof UPDATE_KINDS)[number];
 
@@ -107,6 +110,7 @@ export const OPERATION_KINDS = [
   'delete',
   'delete_archived',
   'switch_on',
+  'open_channel',
 ] as const;
 export type OperationKind = (typeof OPERATION_KINDS)[number];
 

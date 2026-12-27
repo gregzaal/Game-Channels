@@ -2,6 +2,7 @@ import v8 from 'node:v8';
 import {
   ActivityRepository,
   GameRequestRepository,
+  MessageDayRepository,
   AlertRepository,
   ConfigError,
   createDatabase,
@@ -250,6 +251,7 @@ async function main(): Promise<void> {
     runs: new JobRunRepository(db),
     activity: new ActivityRepository(db),
     requests: new GameRequestRepository(db),
+    messageDays: new MessageDayRepository(db),
     catalogue: app.catalogueRepo,
     instanceId: config.instanceId,
     logger,

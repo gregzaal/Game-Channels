@@ -4,6 +4,7 @@ import {
   parseGuildSettings,
   RUNTIME_FLAGS,
   type ActivityRepository,
+  type ChannelOrderRepository,
   type GameRequestRepository,
   type GuildGameRepository,
   type GuildResourceRepository,
@@ -13,6 +14,7 @@ import {
   type Logger,
   type MembershipRepository,
   type MemberPrefsRepository,
+  type MessageDayRepository,
   type OperationRepository,
   type RuntimeFlagsRepository,
   type SettingsRepository,
@@ -34,6 +36,8 @@ export interface GamesDeps {
   resources: GuildResourceRepository;
   updates: UpdateRepository;
   requests: GameRequestRepository;
+  orders: ChannelOrderRepository;
+  messageDays: MessageDayRepository;
   activity: Pick<ActivityRepository, 'countPlayers'>;
   settings: GuildSettingsReader;
   changeSettings: Pick<SettingsRepository, 'change'>;
@@ -70,6 +74,8 @@ export interface Policy {
   keepUnused: boolean;
   /** No archive is deleted for its age, whatever a server chose. */
   keepArchives: boolean;
+  /** The order of channels stays as it is. */
+  noSorting: boolean;
   /** Messages are made without menus, for apps that show them badly. */
   plain: boolean;
   limits: Limits;
@@ -102,6 +108,7 @@ export function readPolicy(flags: Record<string, unknown>, logger: Logger): Poli
     noDailyPass: flags[RUNTIME_FLAGS.SWEEP_DISABLED] === true,
     keepUnused: flags[RUNTIME_FLAGS.REMOVE_UNUSED_DISABLED] === true,
     keepArchives: flags[RUNTIME_FLAGS.DELETE_ARCHIVED_DISABLED] === true,
+    noSorting: flags[RUNTIME_FLAGS.SORT_DISABLED] === true,
     plain: flags[RUNTIME_FLAGS.BASIC_COMPONENTS] === true,
     limits: problem ? { ...LIMIT_FLAG_DEFAULTS } : limits,
   };

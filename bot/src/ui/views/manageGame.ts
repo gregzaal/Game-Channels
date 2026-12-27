@@ -29,6 +29,9 @@ export interface ManageGameInput {
     members: number;
     week: number;
     matchNames: string[];
+    /** Null or left out where the bot doesn't sort. */
+    place?: 'kept' | 'sorted' | null;
+    canReopen?: boolean;
   };
   /** Set when this game looks like a launcher for one that already has a channel. */
   launcherOf?: { name: string };
@@ -42,6 +45,19 @@ export function manageGameView(input: ManageGameInput, options: RenderOptions = 
     : game.thread
       ? 'added to its private thread'
       : 'each added directly. It gets a role at 90';
+  const place = game.place
+    ? [
+        game.place === 'kept'
+          ? section(
+              '**Place**\nKept in place by hand.',
+              button(ids.mg.sortPlace(game.id), 'Let the bot sort it'),
+            )
+          : section(
+              '**Place**\nSorted by the bot.',
+              button(ids.mg.keepPlace(game.id), 'Keep it here'),
+            ),
+      ]
+    : [];
 
   const children: InContainer[] = [
     text(
@@ -64,6 +80,7 @@ export function manageGameView(input: ManageGameInput, options: RenderOptions = 
       button(ids.mg.edit(game.id), 'Edit'),
     ),
     text(`**Who can see it**\n${plural(game.members, 'player')}, ${access}.`),
+    ...place,
     separator(),
     row(
       ...(hint ? [] : [button(ids.mg.merge(game.id), 'Merge')]),
@@ -77,6 +94,15 @@ export function manageGameView(input: ManageGameInput, options: RenderOptions = 
             label: 'Stop tracking',
             description: 'Keeps the channel, but leaves it alone',
           },
+          ...(game.canReopen
+            ? [
+                {
+                  id: ids.mg.reopen(game.id),
+                  label: 'Make it open again',
+                  description: 'As it was before the bot used it',
+                },
+              ]
+            : []),
           { id: ids.mg.delete(game.id), label: 'Delete channel', danger: true },
         ],
         options,

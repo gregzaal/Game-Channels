@@ -218,6 +218,35 @@ export function problemView({ updateId, text: body, choices }: ProblemInput): Me
   return message([container(ACCENT, text(body), ...buttons)]);
 }
 
+export interface NearlyFullInput {
+  updateId: number;
+  name: string;
+  channels: number;
+  capacity: number;
+  /** The category that is opened next. */
+  next: string;
+  /** Whether channels are moved between the bot's categories to sort them. */
+  moves: boolean;
+}
+
+/** The category for new games has a few places left. */
+export function nearlyFullView(input: NearlyFullInput): MessageView {
+  const { updateId, channels, capacity, moves } = input;
+  const [name, next] = [mdName(input.name), mdName(input.next)];
+  return message([
+    container(
+      ACCENT,
+      text(
+        `### ${name} is nearly full\nIt has ${channels} of the ${capacity} channels Discord allows in a category. You don't have to do anything: when it is full, the bot opens **${next}** below it${moves ? ', and the quietest games move there' : ''}.\n-# To split it yourself, for example by genre, make a category and drag channels into it. They stay there.`,
+      ),
+      row(
+        button(ids.space.choose(updateId), 'Choose another category for new games'),
+        button(ids.space.ok(updateId), 'Got it'),
+      ),
+    ),
+  ]);
+}
+
 export interface DeleteNoticeInput {
   updateId: number;
   /** When the channels are deleted. At least 30 days after the notice is posted. */

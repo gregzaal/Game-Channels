@@ -89,6 +89,8 @@ export interface MyGamesInput {
   /** In the order to show them. */
   games: Membership[];
   left: { id: number; name: string }[];
+  /** Channels that the bot leaves alone. */
+  open?: { channelId: string }[];
   autoAdd: boolean;
   privacyUrl: string;
   now: Date;
@@ -135,6 +137,16 @@ export function myGamesView(input: MyGamesInput): MessageView {
   if (games.length > MY_GAMES) {
     children.push(
       text(`-# And ${games.length - MY_GAMES} more. Use Choose games to see them all.`),
+    );
+  }
+  if (input.open?.length) {
+    children.push(
+      text(
+        `-# These games have a channel that is not managed by the bot: ${fitList(
+          input.open.map((c) => channel(c.channelId)),
+          600,
+        )}`,
+      ),
     );
   }
   if (left.length) {

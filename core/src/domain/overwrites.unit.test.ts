@@ -4,6 +4,7 @@ import {
   droppedMembers,
   inspectOverwrites,
   PERMISSIONS,
+  planOpening,
   planOverwrites,
   READ_ONLY,
   settableBits,
@@ -326,5 +327,51 @@ describe('inspectOverwrites', () => {
   it('misses the role of a role game', () => {
     expect(inspect(BASE, [], ROLE).reset).toBe(true);
     expect(inspect([...BASE, role(ROLE)], [], ROLE).reset).toBe(false);
+  });
+});
+
+describe('planOpening', () => {
+  const open = (
+    current: Overwrite[],
+    before: Overwrite[],
+    show: string[],
+    hide: string[],
+    dropRole: string | null = null,
+  ) => {
+    const everyone = before.find((o) => o.id === GUILD) ?? null;
+    const roles = before.filter((o) => o.type === 0 && o.id !== GUILD).map((o) => o.id);
+    const bots: string[] = [];
+    return planOpening({
+      guildId: GUILD,
+      botId: BOT,
+      botPermissions: HELD,
+      current,
+      before: { everyone, roles, bots },
+      show,
+      hide,
+      dropRole,
+    });
+  };
+  const SEND = PERMISSIONS.sendMessages;
+
+  it.each([3, 90, 400])('undoes making a channel private, with %i players', (count) => {
+    const before = [role('r1', VIEW | SEND), role('r2'), member('had'), role(GUILD, SEND, 0n)];
+    const added = ids(count);
+    const made = plan(before, { show: added, hideRoles: ['r1', 'r2'], showRole: 'own' });
+    const writes = open(made.desired, before, ['had'], added, 'own');
+    const after = writes.reduce(apply, made.desired);
+    expect(byId(after.filter((o) => o.id !== BOT))).toEqual(byId(before));
+    expect(open(after, before, ['had'], added, 'own')).toEqual([]);
+    for (const w of writes) {
+      if (w.kind === 'replace_all') expect(w.overwrites.length).toBeLessThanOrEqual(100);
+    }
+  });
+
+  it('keeps what people changed since, apart from who sees it', () => {
+    const now = [...BASE, role('r1', SEND, 0n), member('u', VIEW, SEND)];
+    const after = open(now, [role('r1')], [], ['u']).reduce(apply, now);
+    expect(byId(after)).toEqual(
+      byId([member(BOT, BOT_ACCESS), role('r1', SEND | VIEW), member('u', 0n, SEND)]),
+    );
   });
 });

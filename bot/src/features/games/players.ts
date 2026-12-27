@@ -16,6 +16,7 @@ import type { OperationEngine } from './engine.js';
 import { preArchiveOf, type Lifecycle } from './lifecycle.js';
 import type { RoleBudget } from './roles.js';
 import type { Sighting } from './service.js';
+import type { Existing } from './existing.js';
 import type { Suggestions } from './suggestions.js';
 import type { Welcome } from './welcome.js';
 
@@ -37,6 +38,7 @@ export class Players {
 
   /** Set right after both exist, because each needs the other. */
   suggestions!: Suggestions;
+  existing!: Pick<Existing, 'asks'>;
 
   /**
    * Handles one game per turn of the server's queue, so that commands get in between when
@@ -162,9 +164,11 @@ export class Players {
       limits: (await this.ctx.policy()).limits,
       now,
     });
+    if (decision.action !== 'suggest' && decision.action !== 'create') return;
+    if (await this.existing.asks(guildId, catalogueId, known.name)) return;
     if (decision.action === 'suggest') {
       await this.suggestions.suggest(guildId, catalogueId, known.name);
-    } else if (decision.action === 'create') {
+    } else {
       await this.create({ guildId, catalogueId, name: known.name, source: 'auto' });
       await this.suggestions.settled(guildId, catalogueId);
     }
@@ -189,6 +193,10 @@ export class Players {
     });
     if (action === 'restore') await this.lifecycle.restore(game, { by: 'auto', week });
     if (action === 'recreate') {
+      const names = await games.matchesOf(guildId, game.id);
+      for (const { gameId, name } of names) {
+        if (await this.existing.asks(guildId, gameId, name)) return;
+      }
       await this.restart(game, `back:${now.toISOString()}`, { auto: true });
     }
   }

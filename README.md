@@ -9,7 +9,8 @@ Game Channels is a Discord bot that gives each game its own text channel, visibl
 - Creates a channel when enough people in your server play a game. The default is 4 different people within 7 days. You can also have it ask first, or only create channels by hand.
 - Adds people to a game's channel when it sees them playing. Anyone can leave, and stays out until they rejoin.
 - Keeps a `#pick-your-games` channel where members can join games themselves.
-- Lets you see what would be created before you switch it on.
+- Lets you see what would be created before you switch it on, and use categories and channels you already have.
+- Sorts the channels once a day, with the most active games first. Channels you drag stay where you put them.
 - Handles Discord's limits for you. It opens another category when one is full, archives quiet channels, and uses private threads once a server is nearly out of channels.
 - Never deletes people's messages unless an admin asks it to.
 
@@ -36,6 +37,24 @@ For `/addgame`, an admin is someone with Manage Channels, or with access to `/se
 
 Requests are limited to 3 per person in 24 hours and 10 open ones per server. After "Not now", nobody can ask for that game for a day, and those who asked wait 7 days, doubling each time. To turn requests off, or limit them to a role, restrict `/addgame` in Integrations.
 
+## Channel order
+
+You choose the order in `/setup`, under **Channel order**:
+
+| Order | What comes first |
+|---|---|
+| Most active | Games with the most people playing this week and writing in the channel in the last 28 days. This is the default. |
+| Most played | Games with the most people playing this week |
+| A to Z | By the name of the game |
+| By hand | The bot never sorts. New channels go last. |
+
+- A server where the bot already runs is not sorted until an admin has seen a preview and pressed **Start sorting**.
+- A channel you drag keeps its place, and the bot sorts the others around it. A card in the updates channel lets you undo that.
+- You can drag games into categories of your own, for example by genre. They stay there and are sorted inside it, unless you switch that off for the category. Quiet channels still go to the archive, and come back to the category they were in.
+- When the category for new games is nearly full, a card says so. You can choose another one, or let the bot open the next.
+
+If your server already has a channel with the name of a game, the bot asks before it makes a second one. When you use the existing channel, only the game's players see it afterwards, with everyone who wrote there in the last 90 days. `/managegame` can make it open again.
+
 ## What it stores
 
 | Data | How long it is kept |
@@ -44,12 +63,15 @@ Requests are limited to 3 per person in 24 hours and 10 open ones per server. Af
 | Which games a person has joined or left | While they are in the server |
 | Who asked for a channel for a game, and when | 30 days. Also deleted when the person leaves the server. |
 | How often admins said "Not now" to a person's request for a game, and until when they wait | While they are in the server, or until the game gets a channel |
+| How many people wrote in a game's channel on a day, counted up to 3, and not who. Only where channels are sorted by activity. | 28 days |
 | A person's choice to turn automatic adding off | While the bot is in the server, then 30 days |
 | Your server's name, icon, owner, language, member count, settings, games and channels, and which admin answered a card | While the bot is in the server, then 30 days, so adding it again within that time restores your setup |
 
 - It never stores or logs statuses, rich presence details, party or server names, usernames or message content.
 - If you limit tracking to certain roles, nothing is stored about anyone else unless they join a game themselves.
 - To check whether a quiet channel was ever used, it reads who wrote the messages, once, and stores nothing.
+- To count how many people write in a channel, it reads who wrote the new messages once a day, and stores only the number.
+- When you let it use a channel you already have, it reads once who wrote there in the last 90 days, and adds them to the game.
 - Members with direct access to a channel are listed in that channel's permissions, where admins can see them.
 - Backups leave out the record of who played what.
 
@@ -82,8 +104,8 @@ The database is set up automatically on start. Backups are optional and off unti
 
 | Permission | Why |
 |---|---|
-| View Channels, Send Messages, Read Message History | Posting messages and checking whether a channel was ever used |
-| Manage Channels | Creating, moving and archiving channels |
+| View Channels, Send Messages, Read Message History | Posting messages, checking whether a channel was ever used, and counting how many people write in it |
+| Manage Channels | Creating, sorting, moving and archiving channels |
 | Manage Roles | Channel permissions, and roles for large games |
 | Add Reactions, Create Public Threads | Making archived channels read-only |
 | Create Private Threads, Send Messages in Threads, Manage Threads | Games past 480 channels |

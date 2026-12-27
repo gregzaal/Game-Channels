@@ -246,6 +246,68 @@ export function planOverwrites(input: OverwritePlanInput): OverwritePlan {
 }
 
 /**
+ * What makes a channel as open as it was before the bot made it private. Only View changes,
+ * and the bot keeps its own entry. Planning the result again plans nothing.
+ */
+export function planOpening(input: {
+  guildId: string;
+  botId: string;
+  botPermissions: bigint;
+  current: readonly Overwrite[];
+  before: {
+    /** What `@everyone` had, or null for no entry. */
+    everyone: { allow: bigint; deny: bigint } | null;
+    roles: readonly string[];
+    bots: readonly string[];
+  };
+  /** People who had an entry of their own. */
+  show: readonly string[];
+  /** People who only got one from the bot. */
+  hide: readonly string[];
+  /** A role the bot made for the game. */
+  dropRole: string | null;
+}): OverwriteWrite[] {
+  const { guildId, botId, current, before } = input;
+  const settable = settableBits(input.botPermissions);
+  const entries = new Map(current.map((o) => [`${o.type}:${o.id}`, o]));
+  const writes: OverwriteWrite[] = [];
+  /** Gives an entry this View, and leaves the rest of it as it is. */
+  const set = (type: 0 | 1, id: string, allow: bigint, deny: bigint): void => {
+    const key = `${type}:${id}`;
+    const now = entries.get(key) ?? { id, type, allow: 0n, deny: 0n };
+    const next = {
+      ...now,
+      allow: (now.allow & ~VIEW) | (allow & VIEW),
+      deny: (now.deny & ~VIEW) | (deny & VIEW),
+    };
+    if (next.allow === now.allow && next.deny === now.deny) return;
+    if (next.allow === 0n && next.deny === 0n) {
+      entries.delete(key);
+      writes.push({ kind: 'delete', id });
+      return;
+    }
+    const sent = { ...next, allow: next.allow & settable, deny: next.deny & settable };
+    entries.set(key, sent);
+    writes.push({ kind: 'put', overwrite: sent });
+  };
+  for (const id of before.roles) set(OVERWRITE_ROLE, id, VIEW, 0n);
+  for (const id of [...before.bots, ...input.show]) set(OVERWRITE_MEMBER, id, VIEW, 0n);
+  set(OVERWRITE_ROLE, guildId, before.everyone?.allow ?? 0n, before.everyone?.deny ?? 0n);
+  const kept = new Set([botId, ...before.bots, ...input.show]);
+  for (const id of input.hide) if (!kept.has(id)) set(OVERWRITE_MEMBER, id, 0n, 0n);
+  if (input.dropRole && entries.has(`${OVERWRITE_ROLE}:${input.dropRole}`)) {
+    entries.delete(`${OVERWRITE_ROLE}:${input.dropRole}`);
+    writes.push({ kind: 'delete', id: input.dropRole });
+  }
+  const all = [...entries.values()];
+  const fits = all.length <= DISCORD_LIMITS.overwritesPerRequest;
+  const sendable = all.every((o) => ((o.allow | o.deny) & ~settable) === 0n);
+  return writes.length > SINGLE_WRITE_MAX && fits && sendable
+    ? [{ kind: 'replace_all', overwrites: all }]
+    : writes;
+}
+
+/**
  * People in a request whose entry Discord didn't keep. It drops ids it doesn't know
  * without an error, which here means they left the server.
  */

@@ -41,6 +41,9 @@ export const ids = {
     preview: fixed('setup', 'preview'),
     /** Selects. Values are `games.id` (the catalogue), not `guild_games.id`. */
     now: fixed('setup', 'now'),
+    existing: fixed('setup', 'existing'),
+    /** Turns "Sort these too" on or off. */
+    sortToo: byState('setup', 'sort-too'),
     common: fixed('setup', 'common'),
     switchOn: fixed('setup', 'on'),
     back: fixed('setup', 'back'),
@@ -99,6 +102,45 @@ export const ids = {
     edit: byNumber('mg', 'edit'),
     saveEdit: byNumber('mg', 'save-edit'),
     undo: byNumber('mg', 'undo'),
+    /** Its place in the category. */
+    keepPlace: byNumber('mg', 'keep-place'),
+    sortPlace: byNumber('mg', 'sort-place'),
+    /** Gives back a channel the server had before. The first asks. */
+    reopen: byNumber('mg', 'reopen'),
+    reopenYes: byNumber('mg', 'reopen-yes'),
+  },
+  order: {
+    /** On cards, where the argument is `updates.id`. The select's values are channel IDs. */
+    keep: byNumber('order', 'keep'),
+    sort: byNumber('order', 'sort'),
+    some: byNumber('order', 'some'),
+    places: byNumber('order', 'places'),
+    preview: byNumber('order', 'preview'),
+    notNow: byNumber('order', 'not-now'),
+    /** In the preview, where the argument is the option. */
+    previewKeep: (by: string) => customId('order', 'preview-keep', by),
+    previewSorted: (by: string) => customId('order', 'preview-sorted', by),
+    begin: (by: string) => customId('order', 'begin', by),
+    /** In /setup. */
+    change: fixed('order', 'change'),
+    saveChange: fixed('order', 'save-change'),
+    kept: fixed('order', 'kept'),
+    free: fixed('order', 'free'),
+    freeAll: fixed('order', 'free-all'),
+    category: fixed('order', 'category'),
+    saveCategory: fixed('order', 'save-category'),
+  },
+  /** The card about a channel that is there already. The argument is `updates.id`. */
+  exist: {
+    use: byNumber('exist', 'use'),
+    role: byNumber('exist', 'role'),
+    open: byNumber('exist', 'open'),
+    fresh: byNumber('exist', 'fresh'),
+  },
+  /** The card about a category that fills up. The argument is `updates.id`. */
+  space: {
+    choose: byNumber('space', 'choose'),
+    ok: byNumber('space', 'ok'),
   },
   quiet: {
     back: byNumber('quiet', 'back'),

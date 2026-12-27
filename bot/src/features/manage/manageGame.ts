@@ -17,6 +17,7 @@ import { editGameModal, parseEditGame } from '../../ui/modals/editGame.js';
 import { mergeModal, parseMerge } from '../../ui/modals/merge.js';
 import { ids } from '../../ui/ids.js';
 import { plainName } from '../../ui/text.js';
+import { existingCopy, reopenAskView } from '../../ui/views/existing.js';
 import { manageCopy, manageDoneView, manageGameView } from '../../ui/views/manageGame.js';
 import type { MessageView } from '../../ui/components.js';
 import { PANEL_RULE } from './permissions.js';
@@ -123,6 +124,26 @@ export function manageFeature(deps: ManageDeps): Feature {
         open: button(async ({ guildId, respond }, id) =>
           respond.reply((await panel(deps, guildId, id)) ?? say(GONE)),
         ),
+        reopen: button(async ({ guildId, respond }, id) => {
+          const game = await service.gameDetail(guildId, id);
+          await respond.reply(
+            game?.canReopen ? reopenAskView(game) : say(existingCopy.cannotReopen),
+          );
+        }),
+        'reopen-yes': button(async ({ guildId, respond }, id) => {
+          const done = await service.reopen(guildId, id);
+          await respond.update(
+            say(done ? existingCopy.reopening(done.channelId) : existingCopy.cannotReopen),
+          );
+        }),
+        'keep-place': button(async (ctx, id) => {
+          await service.placeKept(ctx.guildId, id, true);
+          await showPanel(ctx, id);
+        }),
+        'sort-place': button(async (ctx, id) => {
+          await service.placeKept(ctx.guildId, id, false);
+          await showPanel(ctx, id);
+        }),
         archive: act(
           (g, id, u) => service.archive(g, id, u),
           manageCopy.archiving,

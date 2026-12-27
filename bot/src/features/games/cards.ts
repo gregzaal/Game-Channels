@@ -15,6 +15,8 @@ export const subjects = {
   space: 'space',
   /** The channel people pick games in was deleted. */
   directory: 'directory',
+  /** Discord keeps refusing to sort a category. */
+  order: (categoryId: string) => `order:${categoryId}`,
 };
 
 export interface ProblemInput {

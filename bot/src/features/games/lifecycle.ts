@@ -464,7 +464,7 @@ export class ArchiveChannel extends Mover {
     const { guildId } = game;
     await cards.solved(guildId, subjects.full(game.id));
     if (payload.plan && !payload.stay) {
-      const placed = await archives.placeLast(guildId, game.channelId!);
+      const placed = await archives.place(guildId, game.channelId!);
       if (!placed.ok) {
         ctx.deps.logger.warn({ guildId, failure: placed.failure }, 'could not put a channel last');
       }
@@ -681,7 +681,7 @@ export class RestoreChannel extends Mover {
     const { memberships, logger } = ctx.deps;
     const { guildId } = game;
     if ((payload.plan || payload.home) && !payload.stay) {
-      const placed = await placement.placeLast(guildId, game.channelId!);
+      const placed = await placement.place(guildId, game.channelId!);
       if (!placed.ok) logger.warn({ guildId, failure: placed.failure }, 'could not put it last');
     }
     await archives.tidy(guildId);

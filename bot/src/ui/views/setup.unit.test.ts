@@ -20,6 +20,7 @@ const settings: SetupSettings = {
   quietDays: 60,
   introText: null,
   welcome: { enabled: true, ping: false, roleIds: ROLES },
+  channelOrder: 'active',
 };
 
 describe('setup views', () => {
@@ -84,6 +85,11 @@ describe('setup views', () => {
               categories: list(Math.ceil(n / 25), (i) => ({ name: longName(i), games: 50 })),
               archived: n,
               threads: n,
+            },
+            order: {
+              started: true,
+              kept: list(n, (i) => ({ id: snowflake(i), name: longName(i) })),
+              newGames: { id: snowflake(7), name: longName(7) },
             },
             ignored: list(n, longName),
             planLine: 'Free trial, 312 days left.',

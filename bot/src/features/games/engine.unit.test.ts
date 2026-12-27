@@ -162,6 +162,7 @@ describe('readPolicy', () => {
       noDailyPass: false,
       keepUnused: false,
       keepArchives: false,
+      noSorting: false,
       plain: false,
       limits: { ...LIMIT_FLAG_DEFAULTS, directMax: 800 },
     });

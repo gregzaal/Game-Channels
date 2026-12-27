@@ -64,6 +64,9 @@ export class Manager implements Pick<
       catalogue: Catalogue;
       refOf: (game: GuildGameRow) => GameRef;
       checkChannel: (guildId: string, channelId: string) => Promise<ChannelCheck>;
+      /** Whether a channel's place in the list is kept or sorted. */
+      placeIn: (guildId: string, channelId: string) => Promise<GameDetail['place']>;
+      canReopen: (game: GuildGameRow) => boolean;
       /** A game's name is in the message at the top of its channel. */
       onRenamed: (guildId: string) => void;
     },
@@ -110,6 +113,8 @@ export class Manager implements Pick<
       roleId: game.accessMode === 'thread' ? null : game.roleId,
       members: (await memberships.counts(guildId)).get(gameId) ?? 0,
       week,
+      place: archived || !game.channelId ? null : await this.d.placeIn(guildId, game.channelId),
+      canReopen: this.d.canReopen(game),
       matchNames: (await games.matchesOf(guildId, gameId)).map((m) => m.name),
       ...(larger ? { launcherOf: { name: larger.name } } : {}),
     };

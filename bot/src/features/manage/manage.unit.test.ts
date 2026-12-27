@@ -62,9 +62,13 @@ function fakeService(count = 3) {
             roleId: null,
             members: 4,
             matchNames: [game.name],
+            place: null,
+            canReopen: false,
           }
         : null;
     }),
+    placeKept: vi.fn(async () => true),
+    reopen: vi.fn(async () => null),
     editGame: vi.fn(async (_g: string, id: number) =>
       find(id) ? ('ok' as const) : ('unknown_game' as const),
     ),

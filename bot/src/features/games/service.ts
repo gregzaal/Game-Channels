@@ -43,6 +43,10 @@ export interface GamesService {
   switchOn(input: {
     guildId: string;
     catalogueIds: number[];
+    /** Channels that are there already, and whether each is to be used. */
+    existing?: SwitchOnChannel[];
+    /** Lets the bot sort the used ones as well. */
+    sortToo?: boolean;
     onProgress?: (progress: Progress) => void;
   }): Promise<Progress>;
 
@@ -135,6 +139,16 @@ export type LeaveResult =
   /** Recorded, and finished by itself as soon as Discord allows it. */
   | { result: 'failed'; name: string; problem: Problem };
 
+/** What an admin wants done with a channel that is there already. */
+export interface SwitchOnChannel {
+  /** The game in the catalogue. */
+  gameId: number;
+  channelId: string;
+  roleId: string | null;
+  /** False leaves it as it is, and the game gets no other channel. */
+  use: boolean;
+}
+
 export type AskResult =
   /** `archived`: it is about bringing the channel back. `left`: more requests for now. */
   | { result: 'sent' | 'archived'; left: number }
@@ -147,6 +161,8 @@ export type AskResult =
   /** The admins said "Not now", to this person or to anyone. */
   | { result: 'wait' | 'later'; until: Date }
   | { result: 'never' }
+  /** It has a channel that the bot leaves alone. */
+  | { result: 'open'; channelId: string }
   | { result: 'limit'; until: Date }
   /** Too many requests are open. */
   | { result: 'full' }
@@ -255,6 +271,8 @@ export interface MyGames {
   games: { id: number; name: string; channelId: string; source: 'auto' | 'self'; since: Date }[];
   /** `since` is when they left. */
   left: { id: number; name: string; since: Date }[];
+  /** Games whose channel the bot leaves alone. Everyone who may see it does. */
+  open?: { id: number; name: string; channelId: string }[];
   autoAdd: boolean;
 }
 

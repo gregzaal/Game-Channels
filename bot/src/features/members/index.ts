@@ -11,7 +11,7 @@ import type { RepliableInteraction } from '../../interactions/responder.js';
 import { message, text, type MessageView } from '../../ui/components.js';
 import { databaseId, OUT_OF_DATE } from '../../ui/modals/shared.js';
 import { plainName } from '../../ui/text.js';
-import { noGameView } from '../../ui/views/requests.js';
+import { askView, noGameView } from '../../ui/views/requests.js';
 import {
   joinResultView,
   leaveAskView,
@@ -182,6 +182,8 @@ export function memberFeatures(deps: MembersDeps): { features: Feature[]; stop: 
           // Picked from the list, and gone since.
           if (/^id:\d+$/.test(typed)) return respond.reply(say(GONE));
           if (!cleanGameName(typed)) return respond.reply(say('Enter the name of a game.'));
+          const open = gameNamed(typed, (await service.myGames(person(ctx))).open ?? []);
+          if (open) return respond.reply(askView({ kind: 'open', ...open }));
           const isAdmin = await deps.permissions.allows(interaction, guildId, ADD_GAME_RULE);
           await respond.reply(noGameView(typed, isAdmin));
         },

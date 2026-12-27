@@ -14,6 +14,11 @@ export function snowflakeTime(id: string): Date {
   return new Date(Number((BigInt(id) >> 22n) + DISCORD_EPOCH));
 }
 
+/** The lowest id that something made at this moment can have. */
+export function snowflakeAt(at: Date): string {
+  return String((BigInt(at.getTime()) - DISCORD_EPOCH) << 22n);
+}
+
 /** Channels the bot created for itself. Only these can be removed when unused. */
 const REMOVABLE: ReadonlySet<GuildGameSource> = new Set(['starter', 'auto', 'suggested', 'manual']);
 

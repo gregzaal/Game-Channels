@@ -17,9 +17,11 @@ export class DiscordRefusal extends Error {
   }
 }
 
+export type FakeKind = 'category' | 'text' | 'other' | 'voice';
+
 export interface FakeChannel {
   id: string;
-  kind: 'category' | 'text';
+  kind: FakeKind;
   name: string;
   parentId: string | null;
   overwrites: Map<string, Overwrite>;
@@ -35,6 +37,8 @@ export interface FakeMessage {
   id: string;
   authorId: string;
   body: unknown;
+  /** False for one that no person wrote here, such as a webhook's or a forward. */
+  written?: boolean;
 }
 
 export interface FakeThread {
@@ -187,7 +191,7 @@ export class FakeGuild {
   // -- Channels ------------------------------------------------------------
 
   createChannel(input: {
-    kind: 'category' | 'text';
+    kind: FakeKind;
     name: string;
     parentId?: string | null;
     overwrites?: readonly Overwrite[];
@@ -250,9 +254,55 @@ export class FakeGuild {
     for (const c of this.channels.values()) if (c.parentId === id) c.parentId = null;
   }
 
-  setPositions(positions: readonly { id: string; position: number }[]): void {
+  /** Takes channels the bot can't see as well. All or nothing. */
+  setPositions(
+    positions: readonly { id: string; position: number; parent_id?: string | null }[],
+  ): void {
     this.requests++;
-    for (const { id, position } of positions) this.channel(id).position = position;
+    if (positions.some((p) => p.position < 0)) throw new DiscordRefusal(50035, 'position');
+    if (positions.filter((p) => p.parent_id !== undefined).length > 1) {
+      throw new DiscordRefusal(40009, 'only one channel can change its parent');
+    }
+    const changed = positions.filter((p) => this.channel(p.id).position !== p.position);
+    for (const { id, position } of changed) this.channel(id).position = position;
+    if (changed.length > 0) this.onChange(changed.map((p) => p.id));
+  }
+
+  /** The channels of a category as apps show them, without voice channels. */
+  orderIn(categoryId: string): FakeChannel[] {
+    return this.childrenOf(categoryId)
+      .filter((c) => c.kind !== 'voice')
+      .sort((a, b) => a.position - b.position || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+  }
+
+  /**
+   * A person drags a channel to a place in its category, or in another one.
+   *
+   * @param how what the app makes of it: new numbers for the whole category, or only one for
+   *   the dragged channel, which it then shares with the channel that was there
+   */
+  drag(
+    id: string,
+    index: number,
+    { parentId, how = 'renumber' }: { parentId?: string; how?: 'renumber' | 'share' } = {},
+  ): void {
+    this.byHand(() => {
+      const channel = this.channel(id);
+      const target = parentId ?? channel.parentId!;
+      const moves = target !== channel.parentId;
+      if (moves) this.checkParent(target);
+      const order = this.orderIn(target).filter((c) => c.id !== id);
+      const there = order[Math.min(index, order.length - 1)];
+      channel.parentId = target;
+      if (how === 'share' && there) {
+        channel.position = there.position;
+        return this.onChange([id]);
+      }
+      order.splice(index, 0, channel);
+      const changed = order.filter((c, i) => c.position !== i || c === channel);
+      order.forEach((c, i) => (c.position = i));
+      this.onChange(changed.map((c) => c.id));
+    });
   }
 
   sendMessage(channelId: string, body: unknown): string {
@@ -262,13 +312,13 @@ export class FakeGuild {
   }
 
   /** A person writes something. It counts as theirs even after it is deleted. */
-  writes(channelId: string, userId: string): string {
+  writes(channelId: string, userId: string, written = true): string {
     const place = this.threads.get(channelId) ?? this.channel(channelId);
     place.humanMessages++;
-    return this.post(channelId, userId, 'hello');
+    return this.post(channelId, userId, 'hello', written);
   }
 
-  private post(channelId: string, authorId: string, body: unknown): string {
+  private post(channelId: string, authorId: string, body: unknown, written = false): string {
     const place = this.threads.get(channelId) ?? this.channel(channelId);
     if ('archived' in place) {
       if (place.locked && authorId !== this.botId) throw new DiscordRefusal(50083, 'archived');
@@ -276,7 +326,7 @@ export class FakeGuild {
       place.archived = false;
     }
     const id = this.id();
-    place.messages.unshift({ id, authorId, body });
+    place.messages.unshift({ id, authorId, body, written });
     place.lastMessageId = id;
     return id;
   }

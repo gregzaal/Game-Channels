@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { FakeGuild } from '../test/fakeGuild.js';
 import { SimServer, type SimGame } from '../test/simServer.js';
-import { nextMisplaced } from './categories.js';
 import { DISCORD_LIMITS } from './limits.js';
 import { BOT_ACCESS, PERMISSIONS, READ_ONLY } from './overwrites.js';
 import { proveUnused } from './quiet.js';
@@ -89,7 +88,7 @@ describe('a server that grows', () => {
     expect(all.filter((g) => g.channelId).length).toBeGreaterThan(440);
     expect(threads().length).toBeGreaterThan(100);
     expect(guild.channels.size).toBeGreaterThanOrEqual(limits.threadsFrom - 1);
-    expect(nextMisplaced(server.categoryStates('games'), server.placedGames('games'))).toBeNull();
+    expect(server.strays()).toEqual([]);
 
     // Nothing moves while the server is full, and archiving frees no channel.
     server.moveThreads();
@@ -126,9 +125,7 @@ describe('a server that grows', () => {
     expect(guild.channels.size).toBeLessThanOrEqual(limits.threadsFrom);
 
     for (const game of all) if (game.channelId) everyoneSees(guild, game);
-    for (const kind of ['games', 'archive'] as const) {
-      expect(nextMisplaced(server.categoryStates(kind), server.placedGames(kind))).toBeNull();
-    }
+    expect(server.strays()).toEqual([]);
     expect(checks()).toBeGreaterThan(500);
   });
 });

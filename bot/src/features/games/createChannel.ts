@@ -2,7 +2,6 @@ import {
   channelSlug,
   decideHome,
   DISCORD_LIMITS,
-  nextMisplaced,
   OVERWRITE_MEMBER,
   planCreateAccess,
   planOverwrites,
@@ -28,6 +27,7 @@ import { deleteRole, roleProgressSchema, type RoleBudget, type RoleWork } from '
 import type { Suggestions } from './suggestions.js';
 import type { Threads } from './threads.js';
 import type { Welcome } from './welcome.js';
+import { peopleWhoWrote, WRITER_PAGES } from './writers.js';
 
 export const planSchema = z.object({
   ordinal: z.number(),
@@ -49,6 +49,10 @@ const payloadSchema = z.object({
   /** `/addgame` with a channel or role that exists. */
   adoptChannelId: z.string().optional(),
   adoptRoleId: z.string().optional(),
+  /** Lets the bot sort it. Otherwise it keeps its place. */
+  sortToo: z.boolean().optional(),
+  /** How far it has read who wrote there. */
+  read: z.object({ before: z.string(), pages: z.number() }).optional(),
   /** No more people fit. Whoever still waits is tried again later. */
   full: z.boolean().optional(),
   /** Moving to a role, while the channel is still being made. */
@@ -121,6 +125,8 @@ export class CreateChannel implements OperationRunner {
     switch (op.step) {
       case 'prepare':
         return moving ? this.prepareMove(game, payload) : this.prepare(game, payload);
+      case 'writers':
+        return this.writers(game, payload);
       case 'adopt':
         return this.adopt(game, payload);
       case 'category':
@@ -179,7 +185,7 @@ export class CreateChannel implements OperationRunner {
       await ctx.deps.games.update(game.id, change);
       Object.assign(game, change);
     }
-    if (payload.adoptChannelId) return next('adopt', payload);
+    if (payload.adoptChannelId) return next('writers', payload);
     if (game.source === 'auto' && !(await ctx.settings(guildId)).enabled) {
       await ctx.deps.games.remove(game.id);
       ctx.deps.onMatchesChanged(guildId);
@@ -478,6 +484,37 @@ export class CreateChannel implements OperationRunner {
   }
 
   /**
+   * Records who is in a channel that a person made, before it becomes private: people with an
+   * entry of their own, and then those who wrote there lately, one page of messages a turn.
+   */
+  private async writers(game: GuildGameRow, payload: Payload): Promise<StepResult> {
+    const { ctx, access } = this.d;
+    const { discord, memberships } = ctx.deps;
+    const { guildId } = game;
+    const channelId = payload.adoptChannelId!;
+    const channel = discord.cachedChannel(guildId, channelId);
+    const pages = payload.read?.pages ?? 0;
+    const { userIds, before } = await peopleWhoWrote(
+      ctx,
+      guildId,
+      channelId,
+      payload.read?.before ?? null,
+    );
+    if (pages === 0) {
+      // First, so that it stays known who had one.
+      const own = [...access.ownEntries(channel?.overwrites ?? [])];
+      const people = ctx.members(guildId, own);
+      const found = own.filter((id) => people.get(id)?.bot === false);
+      await memberships.addNew(guildId, game.id, found, 'found');
+    }
+    await memberships.addNew(guildId, game.id, userIds, 'self');
+    if (before && pages + 1 < WRITER_PAGES) {
+      return next('writers', { ...payload, read: { before, pages: pages + 1 } });
+    }
+    return next('adopt', { ...payload, read: undefined });
+  }
+
+  /**
    * Uses a channel that a person made. It becomes private: people who see it through an entry
    * of their own are in the game from now on, and other bots and all roles lose View. The rest
    * of what their entries say stays.
@@ -506,7 +543,10 @@ export class CreateChannel implements OperationRunner {
     const bots = onIt.filter((id) => people.get(id)?.bot);
     // An earlier try may have hidden some already.
     const before = game.channelId === channel.id ? game.hiddenFrom : null;
-    await games.update(game.id, { ...place, hiddenFrom: before ?? { roles: hideRoles, bots } });
+    const all = channel.overwrites.find((o) => o.id === guildId);
+    const everyone = all ? { allow: String(all.allow), deny: String(all.deny) } : null;
+    const hiddenFrom = before ?? { roles: hideRoles, bots, everyone };
+    await games.update(game.id, { ...place, hiddenFrom });
     await memberships.addNew(
       guildId,
       game.id,
@@ -639,12 +679,21 @@ export class CreateChannel implements OperationRunner {
       }
       return { kind: 'done' };
     }
+    if (payload.adoptChannelId && channelId) {
+      // Someone chose its place.
+      if (payload.sortToo) await placement.place(guildId, channelId);
+      else await placement.keep(guildId, channelId);
+      return { kind: 'done' };
+    }
     if (!payload.plan || game.placedBy === 'person') return { kind: 'done' };
     if (!channelId) return { kind: 'done' };
     const { ordinal, steps } = payload.plan;
-    const result = await placement.placeLast(guildId, channelId);
+    const result = await placement.place(guildId, channelId);
     if (!result.ok) {
-      ctx.deps.logger.warn({ guildId, failure: result.failure }, 'could not put a channel last');
+      ctx.deps.logger.warn(
+        { guildId, failure: result.failure },
+        'could not put a channel in its place',
+      );
     }
     if (op.kind === 'thread_to_channel') {
       const members = (await ctx.deps.memberships.counts(guildId)).get(game.id) ?? 0;
@@ -721,18 +770,10 @@ export class RegatherChannels implements OperationRunner {
 
     const layout = await placement.read(guildId);
     const { hold: held } = await ctx.policy();
-    const homes = new Set(layout.categories.map((c) => c.ordinal));
-    const lost = nextMisplaced(
-      layout.categories,
-      layout.games.filter(
-        (g) =>
-          !payload.placed.includes(g.guildGameId) &&
-          !(held && g.ordinal !== null && homes.has(g.ordinal)),
-      ),
-    );
-    if (lost) {
+    const lost = layout.misplaced.find((id) => !payload.placed.includes(id));
+    if (lost !== undefined) {
       const { ordinal, steps, onHold, noRoom } = await placement.plan(layout);
-      const placed = [...payload.placed, lost.guildGameId];
+      const placed = [...payload.placed, lost];
       // It stays where it is, and the next daily pass looks again.
       if (onHold || noRoom) {
         return { kind: 'next', step: 'move', payload: { ...payload, steps: [], at: 0, placed } };
@@ -744,7 +785,7 @@ export class RegatherChannels implements OperationRunner {
           area: payload.area,
           steps: [
             ...steps,
-            { kind: 'move_channel', guildGameId: lost.guildGameId, toOrdinal: ordinal },
+            { kind: 'move_channel', guildGameId: lost, toOrdinal: ordinal },
           ] satisfies CategoryStep[],
           at: 0,
           tried: false,

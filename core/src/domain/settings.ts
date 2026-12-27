@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CHANNEL_ORDERS } from './channelOrder.js';
 
 /** The welcome message's built-in text. */
 export const DEFAULT_WELCOME_TEXT = 'Hey {user}! Welcome to the **{game}** channel!';
@@ -47,6 +48,8 @@ const settingsFields = {
   /** Only people with one of these are tracked. Empty means everyone. */
   trackRoleIds: roleIds,
   updatesChannelId: snowflake.nullable(),
+  /** How game channels are sorted within their category. */
+  channelOrder: z.enum(CHANNEL_ORDERS),
   quietDays: oneOf(QUIET_DAYS).nullable(),
   deleteArchivedAfterDays: oneOf(DELETE_ARCHIVED_AFTER_DAYS).nullable(),
   /** When `deleteArchivedAfterDays` was last changed. Written by {@link applySettingsPatch}. */
@@ -80,6 +83,7 @@ export const guildSettingsSchema = z.object({
     })
     .default({}),
   updatesChannelId: settingsFields.updatesChannelId.default(null),
+  channelOrder: settingsFields.channelOrder.default('active'),
   quietDays: settingsFields.quietDays.default(60),
   deleteArchivedAfterDays: settingsFields.deleteArchivedAfterDays.default(null),
   deleteArchivedSetAt: settingsFields.deleteArchivedSetAt.default(null),
